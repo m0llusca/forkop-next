@@ -2,7 +2,6 @@
 
 let fs = require("fs");
 let uci_core = require("core.uci");
-let url_parts = require("core.url");
 let connections = require("config.connections");
 const CONFIG_NAME = getenv("FORKOP_CONFIG_NAME") || "forkop";
 const LIB_DIR = getenv("FORKOP_LIB") || "/usr/lib/forkop";
@@ -1950,6 +1949,7 @@ function service_proxy_address(settings, purpose) {
 }
 
 function remote_list_endpoint(reference) {
+    let url_parts = require("core.url");
     let scheme = url_parts.scheme(reference);
     let host = url_parts.host(reference);
     let port = url_parts.port(reference);
@@ -2703,7 +2703,7 @@ function run_pending_reload_if_requested() {
 function subscription_update_common_locked(force, target_section, target_source_index) {
     let activation_file = RUNTIME_STATE_DIR + "/subscription-apply.pending";
     let retry_activation = file_exists_value(activation_file);
-    if (!retry_activation && !write_file(activation_file, "pending\n")) {
+    if (!retry_activation && (!ensure_dir(RUNTIME_STATE_DIR) || !write_file(activation_file, "pending\n"))) {
         log_message("Failed to record pending subscription activation", "error");
         return false;
     }
