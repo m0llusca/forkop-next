@@ -10,6 +10,34 @@ replacement with durable recovery. Existing `/etc/config/forkop` remains authori
 Manual server choices persist; automatic health decisions do not cause flash churn.
 Smart Detect only proposes rules until the user explicitly accepts a recommendation.
 
+## Subscription update status
+
+`forkop subscription_update_async [SECTION] [SOURCE_INDEX]` returns the existing
+job identifier. `forkop subscription_update_status JOB_ID` and the shared UI
+action state expose the job's `phase` alongside `running`, `success`, `message`,
+`started_at`, `updated_at` and `exit_code`. The phase uses stable values for UI
+labels and carries no subscription URL or provider metadata.
+
+- `queued` while the background worker starts.
+- `waiting_for_lock` while it acquires the subscription and reload locks.
+- `fetching` while it downloads and processes subscription sources.
+- `building` while it validates and generates the candidate configuration.
+- `activating` while it applies the candidate and completes runtime updates.
+- `succeeded` or `failed` after the operation ends.
+
+An unchanged source can finish after `fetching`. A failed step ends the job
+with `failed`. Phases describe the operation in progress without a percentage.
+
+## Bulk latency status
+
+Bulk latency status retains `progress { completed, total, failed }`. The
+worker publishes the initial zero, the first result and the final totals
+immediately. It coalesces intermediate writes at least 150 ms apart using
+monotonic time. It runs up to four requests in parallel and schedules ordinary
+outbounds ahead of URLTest groups. If the `/proxies` metadata request fails
+within its two-second connection and five-second total budgets, all requested
+tags are marked failed.
+
 ## HTTPS domain routing setting
 
 `forkop.settings.https_domain_routing` is a scalar UCI flag, `0` or `1`, with

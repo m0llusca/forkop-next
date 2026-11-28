@@ -166,11 +166,16 @@ export interface StoreType {
   sectionsWidget: {
     loading: boolean;
     failed: boolean;
+    stale: boolean;
     data: Forkop.OutboundGroup[];
     latencyFetchingSections: Record<string, boolean>;
     latencyProgressSections: Record<string, Forkop.LatencyActionProgress>;
     selectorSwitchingSections: Record<string, string>;
     subscriptionUpdatingSections: Record<string, boolean>;
+    jobFeedback: Record<
+      string,
+      Partial<Record<Forkop.DashboardJobKind, Forkop.DashboardJobFeedback>>
+    >;
   };
   diagnosticsRunAction: {
     loading: boolean;
@@ -270,10 +275,12 @@ const initialStore: StoreType = {
   sectionsWidget: {
     loading: true,
     failed: false,
+    stale: false,
     latencyFetchingSections: {},
     latencyProgressSections: {},
     selectorSwitchingSections: {},
     subscriptionUpdatingSections: {},
+    jobFeedback: {},
     data: [],
   },
   ...initialDiagnosticStore,

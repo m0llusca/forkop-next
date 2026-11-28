@@ -111,9 +111,9 @@ it('searches 200 nodes locally by name, country and type while pinning the selec
       'node-0',
       'node-199',
     ]);
-    expect(root.querySelector('[role="status"]')?.textContent).toContain(
-      '1 из 200',
-    );
+    expect(
+      root.querySelector('.fkp-node-search [role="status"]')?.textContent,
+    ).toContain('1 из 200');
     expect(root.textContent).toContain('Выбранный узел закреплён');
   }
   expect(action).not.toHaveBeenCalled();

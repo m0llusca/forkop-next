@@ -9,7 +9,6 @@ const UI_ACTION_RPC_TIMEOUT_MS = 15000;
 const UI_ACTION_TRANSIENT_RPC_GRACE_MS = 30000;
 const SERVICE_ACTION_TIMEOUT_MS = 2 * 60 * 1000;
 const SERVICE_ACTION_POLL_INTERVAL_MS = 1000;
-const LATENCY_TEST_TIMEOUT_MS = 30 * 1000;
 const LATENCY_TEST_POLL_INTERVAL_MS = 1000;
 const COMPONENT_ACTION_RPC_TIMEOUT_MS = 15000;
 const COMPONENT_ACTION_POLL_INTERVAL_MS = 1500;
@@ -178,7 +177,10 @@ function uiActionFailure(
   } as Forkop.MethodFailureResponse;
 }
 
-function createTransientRpcGraceTracker(graceMs: number) {
+function createTransientRpcGraceTracker(
+  graceMs: number,
+  isTransient = isTransientRpcError,
+) {
   let failureStartedAt = 0;
 
   return {
@@ -186,7 +188,7 @@ function createTransientRpcGraceTracker(graceMs: number) {
       failureStartedAt = 0;
     },
     shouldContinue(error?: string) {
-      if (!isTransientRpcError(error)) {
+      if (!isTransient(error)) {
         failureStartedAt = 0;
         return false;
       }
@@ -198,6 +200,30 @@ function createTransientRpcGraceTracker(graceMs: number) {
       return Date.now() - failureStartedAt < graceMs;
     },
   };
+}
+
+async function waitForDashboardJob<T extends Forkop.UiActionState>(
+  readStatus: () => Promise<Forkop.JobStatusResponse<T>>,
+  interval: number,
+  onRunning?: (state: T) => void,
+) {
+  const transientRpc = createTransientRpcGraceTracker(
+    UI_ACTION_TRANSIENT_RPC_GRACE_MS,
+    (error) => isTransientRpcError(error) || error === _('Operation timed out'),
+  );
+
+  while (true) {
+    await sleep(interval);
+    const response = await readStatus();
+    if (!response.success) {
+      if (transientRpc.shouldContinue(response.error)) continue;
+      return response;
+    }
+
+    transientRpc.reset();
+    if (response.data.running !== true) return response;
+    onRunning?.(response.data);
+  }
 }
 
 export const ForkopShellMethods = {
@@ -454,7 +480,9 @@ export const ForkopShellMethods = {
       data: parsedResponse,
     } as Forkop.MethodSuccessResponse<Forkop.UiActionStartResult>;
   },
-  latencyTestStatus: async (jobId: string) => {
+  latencyTestStatus: async (
+    jobId: string,
+  ): Promise<Forkop.JobStatusResponse<Forkop.LatencyActionState>> => {
     const response = await executeShellCommand({
       command: '/usr/bin/forkop',
       args: [Forkop.AvailableMethods.LATENCY_TEST_STATUS, jobId],
@@ -462,7 +490,18 @@ export const ForkopShellMethods = {
     });
     const parsedResponse = parseLatencyActionState(response);
 
-    if ((response.code ?? 0) !== 0 || !parsedResponse) {
+    if (parsedResponse?.message === 'Latency test job was not found') {
+      return {
+        success: false,
+        jobMissing: true,
+        error: parsedResponse.message,
+      };
+    }
+
+    if (
+      (response.code ?? 0) !== 0 ||
+      typeof parsedResponse?.running !== 'boolean'
+    ) {
       return uiActionFailure(
         response,
         parsedResponse,
@@ -475,37 +514,15 @@ export const ForkopShellMethods = {
       data: parsedResponse,
     } as Forkop.MethodSuccessResponse<Forkop.LatencyActionState>;
   },
-  waitLatencyTestJob: async (jobId: string, startedAt = Date.now()) => {
-    const transientRpc = createTransientRpcGraceTracker(
-      UI_ACTION_TRANSIENT_RPC_GRACE_MS,
-    );
-
-    while (Date.now() - startedAt < LATENCY_TEST_TIMEOUT_MS) {
-      await sleep(LATENCY_TEST_POLL_INTERVAL_MS);
-
-      const response = await ForkopShellMethods.latencyTestStatus(jobId);
-
-      if (!response.success) {
-        if (transientRpc.shouldContinue(response.error)) {
-          continue;
-        }
-
-        return response;
-      }
-
-      transientRpc.reset();
-      if (response.data.running) {
-        continue;
-      }
-
-      return response;
-    }
-
-    return {
-      success: false,
-      error: _('Operation timed out'),
-    } as Forkop.MethodFailureResponse;
-  },
+  waitLatencyTestJob: (
+    jobId: string,
+    onRunning?: (state: Forkop.LatencyActionState) => void,
+  ) =>
+    waitForDashboardJob(
+      () => ForkopShellMethods.latencyTestStatus(jobId),
+      LATENCY_TEST_POLL_INTERVAL_MS,
+      onRunning,
+    ),
   uiActionAck: async (
     kind: 'service' | 'latency' | 'component' | 'subscription',
     jobId: string,
@@ -712,7 +729,9 @@ export const ForkopShellMethods = {
       data: parsedResponse,
     } as Forkop.MethodSuccessResponse<Forkop.SubscriptionUpdateStartResult>;
   },
-  subscriptionUpdateStatus: async (jobId: string) => {
+  subscriptionUpdateStatus: async (
+    jobId: string,
+  ): Promise<Forkop.JobStatusResponse<Forkop.SubscriptionUpdateJobState>> => {
     const response = await executeShellCommand({
       command: '/usr/bin/forkop',
       args: [Forkop.AvailableMethods.SUBSCRIPTION_UPDATE_STATUS, jobId],
@@ -720,11 +739,25 @@ export const ForkopShellMethods = {
     });
     const parsedResponse = parseSubscriptionUpdateJobState(response);
 
-    if ((response.code ?? 0) !== 0 || !parsedResponse) {
+    if (parsedResponse?.message === 'Subscription update job was not found') {
       return {
         success: false,
-        error: response.stderr || _('Subscription update failed'),
-      } as Forkop.MethodFailureResponse;
+        jobMissing: true,
+        error: parsedResponse.message,
+      };
+    }
+
+    if (
+      (response.code ?? 0) !== 0 ||
+      typeof parsedResponse?.running !== 'boolean'
+    ) {
+      return {
+        success: false,
+        error:
+          parsedResponse?.message ||
+          response.stderr ||
+          _('Subscription update failed'),
+      };
     }
 
     return {
@@ -732,30 +765,13 @@ export const ForkopShellMethods = {
       data: parsedResponse,
     } as Forkop.MethodSuccessResponse<Forkop.SubscriptionUpdateJobState>;
   },
-  waitSubscriptionUpdateJob: async (jobId: string) => {
-    const transientRpc = createTransientRpcGraceTracker(
-      UI_ACTION_TRANSIENT_RPC_GRACE_MS,
-    );
-
-    while (true) {
-      await sleep(SUBSCRIPTION_UPDATE_POLL_INTERVAL_MS);
-
-      const response = await ForkopShellMethods.subscriptionUpdateStatus(jobId);
-
-      if (!response.success) {
-        if (transientRpc.shouldContinue(response.error)) {
-          continue;
-        }
-
-        return response;
-      }
-
-      transientRpc.reset();
-      if (response.data.running) {
-        continue;
-      }
-
-      return response;
-    }
-  },
+  waitSubscriptionUpdateJob: (
+    jobId: string,
+    onRunning?: (state: Forkop.SubscriptionUpdateJobState) => void,
+  ) =>
+    waitForDashboardJob(
+      () => ForkopShellMethods.subscriptionUpdateStatus(jobId),
+      SUBSCRIPTION_UPDATE_POLL_INTERVAL_MS,
+      onRunning,
+    ),
 };

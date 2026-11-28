@@ -186,6 +186,22 @@ export namespace Forkop {
     failed?: number;
   }
 
+  export type DashboardJobKind = 'latency' | 'subscription';
+
+  export interface DashboardJobFeedback {
+    jobId?: string;
+    state:
+      | 'starting'
+      | 'checking'
+      | 'running'
+      | 'interrupted'
+      | 'expired'
+      | 'done'
+      | 'failed';
+    subscriptionPhase?: SubscriptionUpdateJobState['phase'];
+    latencyProgress?: LatencyActionProgress;
+  }
+
   interface SubscriptionTraffic {
     upload?: number;
     download?: number;
@@ -367,6 +383,10 @@ export namespace Forkop {
   export type MethodResponse<T> =
     | MethodSuccessResponse<T>
     | MethodFailureResponse;
+
+  export type JobStatusResponse<T> =
+    | MethodSuccessResponse<T>
+    | (MethodFailureResponse & { jobMissing?: true });
 
   export interface DnsCheckResult {
     dns_type: 'udp' | 'doh' | 'dot';
@@ -600,6 +620,14 @@ export namespace Forkop {
     success: boolean;
     running?: boolean;
     message?: string;
+    phase?:
+      | 'queued'
+      | 'waiting_for_lock'
+      | 'fetching'
+      | 'building'
+      | 'activating'
+      | 'succeeded'
+      | 'failed';
     section?: string;
     source_index?: string;
     pid?: string | null;

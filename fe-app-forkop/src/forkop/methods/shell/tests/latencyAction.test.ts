@@ -89,4 +89,39 @@ describe('ForkopShellMethods.latencyAction', () => {
       timeout: 15000,
     });
   });
+
+  it('reports measured progress while the same job is still running after 30 seconds', async () => {
+    let statusCalls = 0;
+    mocks.executeShellCommand.mockImplementation(async () => {
+      const completed = ++statusCalls;
+      return {
+        stdout: JSON.stringify({
+          success: true,
+          running: completed < 35,
+          progress: { completed, total: 35, failed: 0 },
+        }),
+        stderr: '',
+        code: 0,
+      };
+    });
+
+    const onRunning = vi.fn();
+    const response = ForkopShellMethods.waitLatencyTestJob('job-1', onRunning);
+    await vi.advanceTimersByTimeAsync(31000);
+
+    expect(onRunning).toHaveBeenLastCalledWith({
+      success: true,
+      running: true,
+      progress: { completed: 31, total: 35, failed: 0 },
+    });
+
+    await vi.advanceTimersByTimeAsync(4000);
+    await expect(response).resolves.toMatchObject({
+      success: true,
+      data: {
+        running: false,
+        progress: { completed: 35, total: 35, failed: 0 },
+      },
+    });
+  });
 });

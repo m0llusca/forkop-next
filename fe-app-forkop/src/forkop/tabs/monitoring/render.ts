@@ -76,6 +76,11 @@ export function render() {
           ]),
         ]),
         E(
+          'p',
+          { id: 'monitoring-freshness', role: 'status', hidden: true },
+          '',
+        ),
+        E(
           'div',
           { id: 'monitoring-connections', class: 'fkp_monitoring-page__body' },
           [

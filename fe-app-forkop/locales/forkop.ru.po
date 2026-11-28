@@ -2680,3 +2680,75 @@ msgstr "Правила маршрутизации ещё не добавлены
 
 msgid "Состав URLTest и Priority"
 msgstr "Состав URLTest и Priority"
+
+msgid "Starting…"
+msgstr "Запускаем…"
+
+msgid "Checking status…"
+msgstr "Уточняем статус…"
+
+msgid "Status unavailable"
+msgstr "Статус недоступен"
+
+msgid "Start could not be confirmed"
+msgstr "Запуск не подтверждён"
+
+msgid "Result is no longer available"
+msgstr "Результат уже недоступен"
+
+msgid "Failed"
+msgstr "Ошибка"
+
+msgid "Completed with failures"
+msgstr "Завершено с ошибками"
+
+msgid "Completed"
+msgstr "Готово"
+
+msgid "Queued"
+msgstr "В очереди"
+
+msgid "Waiting for another operation…"
+msgstr "Ждём другую операцию…"
+
+msgid "Downloading sources…"
+msgstr "Скачиваем подписки…"
+
+msgid "Preparing configuration…"
+msgstr "Готовим конфигурацию…"
+
+msgid "Activating connections…"
+msgstr "Применяем подключения…"
+
+msgid "In progress…"
+msgstr "Выполняется…"
+
+msgid "Latency"
+msgstr "Задержка"
+
+msgid "Subscriptions"
+msgstr "Подписки"
+
+msgid "Check status"
+msgstr "Проверить статус"
+
+msgid "Connection data could not be refreshed. Showing previous values."
+msgstr "Не удалось обновить подключения. Показаны прежние данные."
+
+msgid "Refresh connections"
+msgstr "Обновить подключения"
+
+msgid "No outgoing connections to display."
+msgstr "Нет исходящих подключений."
+
+msgid "Showing the last connection snapshot"
+msgstr "Показаны последние полученные подключения"
+
+msgid "Could not confirm service action status"
+msgstr "Не удалось подтвердить состояние операции с сервисом"
+
+msgid "Component information is unavailable"
+msgstr "Не удалось загрузить сведения о компонентах"
+
+msgid "Retry loading components"
+msgstr "Повторить загрузку"

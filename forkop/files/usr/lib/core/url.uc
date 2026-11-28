@@ -52,6 +52,23 @@ function decode(value) {
     return result;
 }
 
+function encode_component(value) {
+    value = as_string(value);
+    let result = "";
+    for (let i = 0; i < length(value); i++) {
+        let char = substr(value, i, 1);
+        let code = ord(char);
+        if ((code >= 48 && code <= 57) ||
+            (code >= 65 && code <= 90) ||
+            (code >= 97 && code <= 122) ||
+            char == "-" || char == "_" || char == "." || char == "~")
+            result += char;
+        else
+            result += sprintf("%%%02X", code);
+    }
+    return result;
+}
+
 function scheme(value) {
     value = as_string(value);
     let marker = index(value, "://");
@@ -175,6 +192,7 @@ function query_params(value) {
 
 return {
     decode,
+    encode_component,
     scheme,
     fragment,
     strip_fragment,

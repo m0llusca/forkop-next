@@ -1,4 +1,5 @@
 import { onMount, preserveScrollForPage } from '../../../helpers';
+import { showToast } from '../../../helpers/showToast';
 import { renderSymptomGuide } from './symptomGuide';
 import { diagnosticRead } from './symptomRead';
 import { runDnsCheck } from './checks/runDnsCheck';
@@ -41,6 +42,7 @@ import { renderModal } from '../../../partials';
 import { FORKOP_LUCI_APP_VERSION } from '../../../constants';
 import { renderWikiDisclaimer } from './partials/renderWikiDisclaimer';
 import { runSectionsCheck } from './checks/runSectionsCheck';
+import { updateCheckStore } from './checks/updateCheckStore';
 import { Forkop } from '../../types';
 import {
   getAvailableActionsDisabledState,
@@ -85,6 +87,7 @@ let servicesInfoStateUnsubscribe: (() => void) | null = null;
 let servicesInfoRefreshPromise: Promise<void> | null = null;
 const followedServiceActionJobs = new Set<string>();
 const handledServiceActionJobs = new Set<string>();
+const unconfirmedServiceActionJobs = new Set<string>();
 
 type ServiceRuntimeAction = 'restart' | 'start' | 'stop';
 type DiagnosticRunner = {
@@ -162,31 +165,6 @@ function isMutatingServiceActionLoading() {
   );
 }
 
-function getForkopStatusText(running: boolean, enabled: boolean) {
-  if (running) {
-    return enabled ? 'running & enabled' : 'running but disabled';
-  }
-
-  return enabled ? 'stopped but enabled' : 'stopped & disabled';
-}
-
-function setDisplayedForkopRunning(running: boolean) {
-  const servicesInfoWidget = store.get().servicesInfoWidget;
-  const enabled = Boolean(servicesInfoWidget.data.forkopEnabled);
-
-  store.set({
-    servicesInfoWidget: {
-      ...servicesInfoWidget,
-      loading: false,
-      data: {
-        ...servicesInfoWidget.data,
-        forkopRunning: running ? 1 : 0,
-        forkopStatus: getForkopStatusText(running, enabled),
-      },
-    },
-  });
-}
-
 async function refreshDiagnosticServicesInfo({
   force = false,
   mountId = diagnosticMountId,
@@ -238,13 +216,8 @@ async function waitForForkopRunningState(expectedRunning: boolean) {
   const startedAt = Date.now();
 
   while (Date.now() - startedAt < SERVICE_ACTION_STATUS_TIMEOUT_MS) {
-    await refreshDiagnosticServicesInfo({ force: true, allowInactive: true });
-
-    const forkopRunning = Boolean(
-      store.get().servicesInfoWidget.data.forkopRunning,
-    );
-
-    if (forkopRunning === expectedRunning) {
+    const status = await ForkopShellMethods.getStatus();
+    if (status.success && status.data.running === (expectedRunning ? 1 : 0)) {
       return true;
     }
 
@@ -281,46 +254,92 @@ function isVisibleServiceRuntimeAction(
   return action === 'restart' || action === 'start' || action === 'stop';
 }
 
-function setServiceActionStateLoading(
-  state: Forkop.ServiceActionState,
-  loading: boolean,
-) {
-  if (!isVisibleServiceRuntimeAction(state.action)) {
+async function followServiceAction({
+  jobId,
+  action,
+  observedState,
+  expectedRunning,
+}: {
+  jobId: string;
+  action: Forkop.ServiceAction;
+  observedState?: Forkop.ServiceActionState;
+  expectedRunning?: boolean;
+}) {
+  if (
+    followedServiceActionJobs.has(jobId) ||
+    handledServiceActionJobs.has(jobId)
+  ) {
     return;
   }
 
-  setDiagnosticActionLoading(state.action, loading);
-}
-
-async function followServiceActionState(state: Forkop.ServiceActionState) {
-  const jobId = state.job_id;
-
-  if (!jobId || followedServiceActionJobs.has(jobId)) {
-    return;
-  }
-
-  if (!state.running && handledServiceActionJobs.has(jobId)) {
-    return;
-  }
-
+  let terminal = false;
   followedServiceActionJobs.add(jobId);
-  if (state.running) {
-    setServiceActionStateLoading(state, true);
+  if (
+    observedState?.running !== false &&
+    isVisibleServiceRuntimeAction(action)
+  ) {
+    setDiagnosticActionLoading(action, true);
   }
 
   try {
-    if (state.running) {
-      await ForkopShellMethods.waitServiceActionJob(jobId);
+    let state = observedState;
+    if (state?.running !== false) {
+      const result = await ForkopShellMethods.waitServiceActionJob(jobId);
+      if (result.success) {
+        state = result.data;
+      } else {
+        state = getCachedRuntimeUiState()?.actions.service.find(
+          (job) => job.job_id === jobId && job.running === false,
+        );
+        if (!state) {
+          throw new Error(result.error);
+        }
+      }
+    }
+    if (
+      state.kind !== 'service' ||
+      state.action !== action ||
+      state.running !== false ||
+      typeof state.success !== 'boolean' ||
+      (state.job_id && state.job_id !== jobId)
+    ) {
+      throw new Error('Service action terminal state was not reported');
+    }
+    terminal = true;
+
+    if (!state.success) {
+      logger.error('[DIAGNOSTIC]', 'Service action failed', state.message);
+      showToast(_('Service action failed'), 'error');
+    } else if (
+      expectedRunning !== undefined &&
+      !(await waitForForkopRunningState(expectedRunning))
+    ) {
+      throw new Error('Expected service runtime state was not reported');
     }
   } catch (error) {
-    logger.error('[DIAGNOSTIC]', 'followServiceActionState failed', error);
+    logger.error('[DIAGNOSTIC]', 'followServiceAction failed', error);
+    if (!unconfirmedServiceActionJobs.has(jobId)) {
+      unconfirmedServiceActionJobs.add(jobId);
+      showToast(_('Could not confirm service action status'), 'error');
+    }
   } finally {
-    handledServiceActionJobs.add(jobId);
-    setServiceActionStateLoading(state, false);
-    await refreshDiagnosticServicesInfo({ force: true, allowInactive: true });
-    void ForkopShellMethods.uiActionAck('service', jobId);
+    if (isVisibleServiceRuntimeAction(action)) {
+      if (terminal) {
+        setDiagnosticActionLoading(action, false);
+      } else {
+        setLocalServiceAction(action, false);
+      }
+    }
+    if (terminal) {
+      handledServiceActionJobs.add(jobId);
+      unconfirmedServiceActionJobs.delete(jobId);
+      void ForkopShellMethods.uiActionAck('service', jobId);
+      if (!store.get().diagnosticsRunAction.loading) {
+        resetDiagnosticsChecks();
+      }
+      await refreshDiagnosticServicesInfo({ force: true, allowInactive: true });
+    }
     followedServiceActionJobs.delete(jobId);
-    resetDiagnosticsChecks();
   }
 }
 
@@ -331,7 +350,11 @@ function followServiceActionsFromUiState(uiState?: Forkop.UiState) {
 
   for (const action of uiState.actions.service || []) {
     if (action.job_id) {
-      void followServiceActionState(action);
+      void followServiceAction({
+        action: action.action,
+        jobId: action.job_id,
+        observedState: action,
+      });
     }
   }
 }
@@ -556,20 +579,11 @@ function renderDiagnosticRunActionWidget() {
 async function handleServiceRuntimeAction({
   action,
   expectedRunning,
-  optimisticRunning,
 }: {
   action: ServiceRuntimeAction;
   expectedRunning: boolean;
-  optimisticRunning?: boolean;
 }) {
   setDiagnosticActionLoading(action, true, true);
-  let jobId = '';
-  let ownsJobFollow = false;
-  let delegatedToWatcher = false;
-
-  if (optimisticRunning !== undefined) {
-    setDisplayedForkopRunning(optimisticRunning);
-  }
 
   try {
     const startResponse = await ForkopShellMethods.serviceActionStart(action);
@@ -578,41 +592,16 @@ async function handleServiceRuntimeAction({
       throw new Error(startResponse.error);
     }
 
-    jobId = startResponse.data.job_id;
-    if (followedServiceActionJobs.has(jobId)) {
-      delegatedToWatcher = true;
-      return;
-    }
-
-    followedServiceActionJobs.add(jobId);
-    ownsJobFollow = true;
-    const result = await ForkopShellMethods.waitServiceActionJob(jobId);
-
-    if (!result.success) {
-      throw new Error(result.error);
-    }
-
-    if (result.data.success === false) {
-      throw new Error(result.data.message || _('Service action failed'));
-    }
-
-    await waitForForkopRunningState(expectedRunning);
+    await followServiceAction({
+      jobId: startResponse.data.job_id,
+      action,
+      expectedRunning,
+    });
   } catch (e) {
     logger.error('[DIAGNOSTIC]', `handleServiceRuntimeAction(${action})`, e);
-  } finally {
-    if (!delegatedToWatcher) {
-      if (ownsJobFollow) {
-        followedServiceActionJobs.delete(jobId);
-      }
-
-      setDiagnosticActionLoading(action, false);
-      await refreshDiagnosticServicesInfo({ force: true, allowInactive: true });
-      if (jobId) {
-        handledServiceActionJobs.add(jobId);
-        void ForkopShellMethods.uiActionAck('service', jobId);
-      }
-      resetDiagnosticsChecks();
-    }
+    showToast(_('Service action failed'), 'error');
+    setDiagnosticActionLoading(action, false);
+    await refreshDiagnosticServicesInfo({ force: true, allowInactive: true });
   }
 }
 
@@ -620,7 +609,6 @@ async function handleRestart() {
   await handleServiceRuntimeAction({
     action: 'restart',
     expectedRunning: true,
-    optimisticRunning: false,
   });
 }
 
@@ -1005,23 +993,18 @@ function persistDiagnosticRunProgress({
   });
 }
 
-function setDiagnosticCheckLoading(code: DIAGNOSTICS_CHECKS) {
-  const meta = DIAGNOSTICS_CHECKS_MAP[code];
-  const diagnosticsChecks = store.get().diagnosticsChecks;
-  const other = diagnosticsChecks.filter((item) => item.code !== code);
-
-  store.set({
-    diagnosticsChecks: [
-      ...other,
-      {
-        order: meta.order,
-        code: meta.code,
-        title: meta.title,
-        description: _('Checking, please wait'),
-        state: 'loading',
-        items: [],
-      },
-    ],
+function setDiagnosticCheckState(
+  code: DIAGNOSTICS_CHECKS,
+  state: 'loading' | 'error',
+) {
+  updateCheckStore({
+    ...DIAGNOSTICS_CHECKS_MAP[code],
+    description:
+      state === 'loading'
+        ? _('Checking, please wait')
+        : _('Cannot receive checks result'),
+    state,
+    items: [],
   });
 }
 
@@ -1091,7 +1074,7 @@ async function runChecks({ resume }: { resume?: PersistedDiagnosticRun } = {}) {
     for (let index = nextRunnerIndex; index < runners.length; index += 1) {
       const runner = runners[index];
 
-      setDiagnosticCheckLoading(runner.code);
+      setDiagnosticCheckState(runner.code, 'loading');
       persistDiagnosticRunProgress({
         providerOptions,
         nextRunnerIndex: index,
@@ -1100,6 +1083,12 @@ async function runChecks({ resume }: { resume?: PersistedDiagnosticRun } = {}) {
       try {
         await runner.run();
       } catch (e) {
+        const row = store
+          .get()
+          .diagnosticsChecks.find((item) => item.code === runner.code);
+        if (row?.state === 'loading') {
+          setDiagnosticCheckState(runner.code, 'error');
+        }
         logger.error(
           '[DIAGNOSTIC]',
           `runChecks - ${runner.run.name} failed`,

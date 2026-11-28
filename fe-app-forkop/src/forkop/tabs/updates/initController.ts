@@ -873,7 +873,12 @@ function getComponentCards(): ComponentCard[] {
   const systemInfo = normalizeSingBoxVariantFields(
     store.get().diagnosticsSystemInfo,
   );
-  const systemInfoLoading = isSystemInfoLoading();
+  const versionLabel = (version: string) =>
+    systemInfo.loading
+      ? _('Loading...')
+      : systemInfo.loaded
+        ? version
+        : _('unknown');
   const zapretInstalled = Boolean(systemInfo.zapret_installed);
   const zapret2Installed = Boolean(systemInfo.zapret2_installed);
   const byedpiInstalled = Boolean(systemInfo.byedpi_installed);
@@ -966,9 +971,9 @@ function getComponentCards(): ComponentCard[] {
       component: 'forkop',
       column: 0,
       title: 'Forkop',
-      version: systemInfoLoading
-        ? _('Loading...')
-        : normalizeCompiledVersion(systemInfo.forkop_version),
+      version: versionLabel(
+        normalizeCompiledVersion(systemInfo.forkop_version),
+      ),
       latestVersion: getLatestVersion('forkop'),
       releaseUrl: getGitHubReleaseUrl('forkop'),
       actions: forkopActions,
@@ -977,9 +982,7 @@ function getComponentCards(): ComponentCard[] {
       component: 'sing_box',
       column: 0,
       title: 'Sing-box',
-      version: systemInfoLoading
-        ? _('Loading...')
-        : formatSingBoxVersion(systemInfo),
+      version: versionLabel(formatSingBoxVersion(systemInfo)),
       latestVersion: getLatestVersion('sing_box'),
       releaseUrl: getGitHubReleaseUrl('sing_box'),
       actions: singBoxActions,
@@ -988,11 +991,9 @@ function getComponentCards(): ComponentCard[] {
       component: 'zapret',
       column: 1,
       title: 'Zapret',
-      version: systemInfoLoading
-        ? _('Loading...')
-        : zapretInstalled
-          ? systemInfo.zapret_version
-          : _('Not installed'),
+      version: versionLabel(
+        zapretInstalled ? systemInfo.zapret_version : _('Not installed'),
+      ),
       latestVersion: getLatestVersion('zapret'),
       releaseUrl: getGitHubReleaseUrl('zapret'),
       actions: zapretActions,
@@ -1001,11 +1002,9 @@ function getComponentCards(): ComponentCard[] {
       component: 'zapret2',
       column: 1,
       title: 'Zapret2',
-      version: systemInfoLoading
-        ? _('Loading...')
-        : zapret2Installed
-          ? systemInfo.zapret2_version
-          : _('Not installed'),
+      version: versionLabel(
+        zapret2Installed ? systemInfo.zapret2_version : _('Not installed'),
+      ),
       latestVersion: getLatestVersion('zapret2'),
       releaseUrl: getGitHubReleaseUrl('zapret2'),
       actions: zapret2Actions,
@@ -1014,11 +1013,9 @@ function getComponentCards(): ComponentCard[] {
       component: 'byedpi',
       column: 1,
       title: 'ByeDPI',
-      version: systemInfoLoading
-        ? _('Loading...')
-        : byedpiInstalled
-          ? systemInfo.byedpi_version
-          : _('Not installed'),
+      version: versionLabel(
+        byedpiInstalled ? systemInfo.byedpi_version : _('Not installed'),
+      ),
       latestVersion: getLatestVersion('byedpi'),
       releaseUrl: getGitHubReleaseUrl('byedpi'),
       actions: byedpiActions,
@@ -1333,19 +1330,32 @@ function renderUpdatesComponents() {
       });
       pageRoot.prepend(toolbar);
     }
-    const busy =
-      isAnyActionLoading() ||
-      isServiceRuntimeActionLoading() ||
-      isSystemInfoLoading();
-    toolbar.replaceChildren(
-      renderButton({
-        text: 'Проверить все обновления',
-        icon: renderSearchIcon24,
-        loading: busy,
-        disabled: busy,
-        onClick: () => void checkAllInstalledUpdates(),
-      }),
-    );
+    const { loaded, loading } = store.get().diagnosticsSystemInfo;
+    const busy = isAnyActionLoading() || isServiceRuntimeActionLoading();
+    if (!loaded && !loading) {
+      toolbar.replaceChildren(
+        E(
+          'span',
+          { role: 'status' },
+          _('Component information is unavailable'),
+        ),
+        renderButton({
+          text: _('Retry loading components'),
+          disabled: busy,
+          onClick: () => void ensureSystemInfo({ force: true }),
+        }),
+      );
+    } else {
+      toolbar.replaceChildren(
+        renderButton({
+          text: 'Проверить все обновления',
+          icon: renderSearchIcon24,
+          loading: busy || loading,
+          disabled: busy || loading,
+          onClick: () => void checkAllInstalledUpdates(),
+        }),
+      );
+    }
   }
 
   return preserveScrollForPage(() => {

@@ -10,7 +10,30 @@ function read(path) {
     if(captured!=null) captured[path]=value;
     return value;
 }
-function digest(value) { return value==null?'missing':sha(value); }
+function native_digest(value) {
+    // mkstemp unlinks the private tmpfs file before any captured bytes are written.
+    let input = fs.mkstemp("forkop-preview-digest");
+    if (!input)
+        return null;
+
+    let digest = null;
+    if (input.write(value) == length(value) && input.seek(0)) {
+        let pipe = fs.popen("sha256sum 2>/dev/null < /proc/self/fd/" + input.fileno(), "r");
+        if (pipe) {
+            let output = pipe.read(80);
+            let result = pipe.close() == 0 ? match(output || "", /^([0-9a-f]{64})[ \t]/) : null;
+            if (result)
+                digest = result[1];
+        }
+    }
+    input.close();
+    return digest;
+}
+function digest(value) {
+    if (value == null)
+        return "missing";
+    return (length(value) >= 4096 ? native_digest(value) : null) ?? sha(value);
+}
 function source_records() {
     let result=[];
     for(let path,value in captured || {}) push(result,{path,digest:digest(value)});

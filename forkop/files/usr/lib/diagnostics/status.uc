@@ -8,22 +8,6 @@ function as_string(value) {
     return value == null ? "" : "" + value;
 }
 
-function url_encode(value) {
-    value = as_string(value);
-    for (let i = 0; i < length(value); i++) {
-        let c = substr(value, i, 1);
-        let code = ord(c);
-        if ((code >= 48 && code <= 57) ||
-            (code >= 65 && code <= 90) ||
-            (code >= 97 && code <= 122) ||
-            c == "-" || c == "_" || c == "." || c == "~")
-            print(c);
-        else
-            print(sprintf("%%%02X", code));
-    }
-    print("\n");
-}
-
 function read_stdin() {
     let input = fs.open("/dev/stdin", "r");
     if (!input)
@@ -1912,29 +1896,6 @@ function clash_set_group_proxy_payload(proxy_tag) {
     write_json({ name: as_string(proxy_tag) });
 }
 
-function clash_proxy_tags_lines(proxy_tags_json) {
-    let proxy_tags = parse_json_or_null(proxy_tags_json);
-    if (type(proxy_tags) != "array")
-        exit(1);
-
-    for (let proxy_tag in proxy_tags) {
-        if (type(proxy_tag) != "string" || proxy_tag == "")
-            exit(1);
-        print(proxy_tag, "\n");
-    }
-}
-
-function clash_proxy_latencies_result(count, failed) {
-    let has_failed = as_string(failed) != "0";
-    write_json({
-        success: !has_failed,
-        count: int(as_string(count || "0"), 10) || 0,
-        failed: has_failed
-    });
-    if (has_failed)
-        exit(1);
-}
-
 function clash_unknown_action() {
     write_json({
         error: "unknown action",
@@ -1955,8 +1916,6 @@ let mode = ARGV[0];
 
 if (mode == "proxy-response-ip-mask")
     render_proxy_response_ip_mask();
-else if (mode == "url-encode")
-    url_encode(ARGV[1]);
 else if (mode == "stdin-json")
     stdin_json();
 else if (mode == "stdin-first-line-last-field")
@@ -2091,10 +2050,6 @@ else if (mode == "clash-close-all-connections-result")
     clash_close_all_connections_result();
 else if (mode == "clash-set-group-proxy-payload")
     clash_set_group_proxy_payload(ARGV[1]);
-else if (mode == "clash-proxy-tags-lines")
-    clash_proxy_tags_lines(ARGV[1]);
-else if (mode == "clash-proxy-latencies-result")
-    clash_proxy_latencies_result(ARGV[1], ARGV[2]);
 else if (mode == "clash-unknown-action")
     clash_unknown_action();
 else {

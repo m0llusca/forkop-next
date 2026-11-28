@@ -933,6 +933,7 @@ function subscription_running_job_state_value(section, source_index, started_at)
         success: true,
         running: true,
         kind: "subscription",
+        phase: "queued",
         message: "Subscription update is running",
         section: as_string(section),
         source_index: as_string(source_index),
@@ -999,6 +1000,7 @@ function subscription_finished_job_state_value(success, message, exit_code, upda
         success: arg_bool(success),
         running: false,
         kind: "subscription",
+        phase: arg_bool(success) ? "succeeded" : "failed",
         message: as_string(message),
         section: as_string(section),
         source_index: as_string(source_index),
@@ -1018,6 +1020,7 @@ function subscription_stale_job_state_value(updated_at, section, source_index, s
         success: false,
         running: false,
         kind: "subscription",
+        phase: "failed",
         message: "Subscription update worker exited unexpectedly",
         section: as_string(section),
         source_index: as_string(source_index),
@@ -1055,6 +1058,17 @@ function subscription_job_state_path_value(job_dir, job_id) {
     if (!valid_subscription_job_id(job_id))
         return "";
     return as_string(job_dir) + "/" + as_string(job_id) + ".json";
+}
+
+function set_subscription_job_phase(phase) {
+    let path = subscription_job_state_path_value(SUBSCRIPTION_JOB_DIR, getenv("FORKOP_SUBSCRIPTION_JOB_ID"));
+    if (path == "")
+        return;
+    let state = read_json_file(path);
+    if (type(state) == "object" && state.kind == "subscription" && state.running === true) {
+        state.phase = phase;
+        write_state_file(path, state);
+    }
 }
 
 function subscription_job_id() {
@@ -1244,7 +1258,13 @@ function launch_subscription_worker(args) {
 }
 
 function subscription_update_worker(state_file, output_file, section, source_index) {
-    let status = command_status(command_from_args([
+    let pid = split(as_string(fs.readfile("/proc/self/stat")), " ", 2)[0];
+    if (!set_subscription_running_job_pid(state_file, pid)) {
+        finish_subscription_job(state_file, 1, output_file);
+        return;
+    }
+    let job_id = replace(fs.basename(state_file), /\.json$/, "");
+    let status = command_status(command_env({ FORKOP_SUBSCRIPTION_JOB_ID: job_id }) + " " + command_from_args([
         BIN_PATH,
         "subscription_update",
         as_string(section),
@@ -1283,10 +1303,9 @@ function subscription_update_async(section, source_index) {
         as_string(source_index)
     ]);
 
-    if (pid == "" || !set_subscription_running_job_pid(state_file, pid)) {
-        if (pid != "")
-            command_success_from_args([ "kill", pid ]);
-        subscription_job_json_response(false, "", "Failed to write subscription update worker pid");
+    if (pid == "") {
+        finish_subscription_job(state_file, 1, output_file);
+        subscription_job_json_response(false, "", "Failed to start subscription update worker");
         exit(1);
     }
 
@@ -2708,6 +2727,7 @@ function subscription_update_common_locked(force, target_section, target_source_
         return false;
     }
 
+    set_subscription_job_phase("fetching");
     let result = subscription_cache_capture([
         "update-request",
         force ? "1" : "0",
@@ -2742,6 +2762,7 @@ function subscription_update_common_locked(force, target_section, target_source_
         return true;
     }
 
+    set_subscription_job_phase("building");
     log_message(retry_activation
         ? "Retrying pending subscription activation"
         : "Preparing sing-box to apply updated subscriptions", "info");
@@ -2764,6 +2785,7 @@ function subscription_update_common_locked(force, target_section, target_source_
         log_message("Failed to rebuild sing-box after subscription update", "error");
         return false;
     }
+    set_subscription_job_phase("activating");
     module_success([ PRIORITY_UC, "stop-runtime" ]);
     if (!service_state_success([
         "reload-sing-box-runtime",
@@ -2802,6 +2824,7 @@ function subscription_update_common(force, target_section, target_source_index) 
     if (!subscription_cache_success([ "ensure-runtime-dirs" ]))
         exit(1);
 
+    set_subscription_job_phase("waiting_for_lock");
     force = !!force;
     if (!acquire_runtime_lock(SUBSCRIPTION_UPDATE_LOCK_DIR, force)) {
         log_message("Subscription update is already running", "info");

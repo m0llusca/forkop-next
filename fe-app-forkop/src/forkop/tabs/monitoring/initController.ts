@@ -53,7 +53,7 @@ interface ClashConnection {
 }
 
 interface ClashConnectionsPayload {
-  connections?: ClashConnection[];
+  connections: ClashConnection[] | null;
 }
 
 interface MonitoredConnection extends ClashConnection {
@@ -63,8 +63,13 @@ interface MonitoredConnection extends ClashConnection {
 }
 
 function normalizeConnectionsPayload(value: unknown): ClashConnectionsPayload {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return {};
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('connections' in value) ||
+    (value.connections !== null && !Array.isArray(value.connections))
+  ) {
+    throw new Error('Invalid connection snapshot');
   }
 
   return value as ClashConnectionsPayload;
@@ -72,6 +77,7 @@ function normalizeConnectionsPayload(value: unknown): ClashConnectionsPayload {
 
 const RENDER_INTERVAL_MS = 500;
 const CONNECTIONS_RPC_POLL_INTERVAL_MS = 1500;
+const CONNECTIONS_SOCKET_IDLE_MS = 5000;
 const CLOSED_CONNECTION_LIMIT = 300;
 const ALL_FILTER_VALUE = 'all';
 
@@ -83,6 +89,7 @@ let monitoringControllerInitialized = false;
 let serviceStateUnsubscribe: (() => void) | null = null;
 let renderTimer: ReturnType<typeof setInterval> | null = null;
 let connectionsPollTimer: ReturnType<typeof setInterval> | null = null;
+let connectionsSocketTimer: ReturnType<typeof setTimeout> | null = null;
 let connectionsSocketUrl = '';
 let connectionsUpdatesId = 0;
 let renderSkippedForSelection = false;
@@ -683,6 +690,7 @@ function renderControls() {
     closeAllButton.replaceChildren(renderXIcon24());
     closeAllButton.disabled =
       serviceAvailability === 'stopped' ||
+      failed ||
       activeConnections.size === 0 ||
       closingAll;
   }
@@ -820,7 +828,7 @@ function renderConnectionRow(connection: MonitoredConnection) {
             'aria-label': _('Close connection'),
             type: 'button',
             value: connection.id,
-            ...(isClosing ? { disabled: true } : {}),
+            ...(isClosing || failed ? { disabled: true } : {}),
           },
           [renderXIcon24()],
         ),
@@ -914,6 +922,15 @@ function renderConnections(options: { force?: boolean } = {}) {
     return;
   }
 
+  const stale =
+    failed && (activeConnections.size > 0 || closedConnections.size > 0);
+  const freshness = document.getElementById('monitoring-freshness');
+  if (freshness) {
+    const message = stale ? _('Showing the last connection snapshot') : '';
+    if (freshness.textContent !== message) freshness.textContent = message;
+    freshness.hidden = !message;
+  }
+
   if (!options.force && isTextSelectionInsideMonitoring()) {
     renderSkippedForSelection = true;
     return;
@@ -943,7 +960,7 @@ function renderConnections(options: { force?: boolean } = {}) {
     return;
   }
 
-  if (failed) {
+  if (failed && !stale) {
     container.replaceChildren(
       renderConnectionsTable([], {
         text: _('Connections are unavailable'),
@@ -1201,7 +1218,7 @@ function handleMonitoringValueCopy(event: ClipboardEvent) {
 }
 
 async function closeConnection(connectionId: string) {
-  if (!connectionId || closingConnectionIds.has(connectionId)) {
+  if (failed || !connectionId || closingConnectionIds.has(connectionId)) {
     return;
   }
 
@@ -1236,7 +1253,7 @@ async function closeConnection(connectionId: string) {
 }
 
 async function closeAllConnections() {
-  if (activeConnections.size === 0 || closingAll) {
+  if (failed || activeConnections.size === 0 || closingAll) {
     return;
   }
 
@@ -1385,6 +1402,7 @@ async function pollConnectionsSnapshot() {
     if (!response.success) {
       failed = true;
       loading = false;
+      renderControls();
       renderConnections();
       return;
     }
@@ -1403,6 +1421,7 @@ async function pollConnectionsSnapshot() {
     logger.error('[MONITORING]', 'connections polling failed', error);
     failed = true;
     loading = false;
+    renderControls();
     renderConnections();
   } finally {
     pollingConnections = false;
@@ -1444,39 +1463,43 @@ async function connectToConnectionsSocket(updatesId: number) {
     return;
   }
 
-  connectionsSocketUrl = `${getClashWsUrl()}/connections?token=${encodeURIComponent(settings?.yacd_secret_key || '')}`;
+  const url = `${getClashWsUrl()}/connections?token=${encodeURIComponent(settings?.yacd_secret_key || '')}`;
+  connectionsSocketUrl = url;
+  const socketActive = () =>
+    connectionsSocketUrl === url &&
+    monitoringMounted &&
+    mountId === monitoringMountId &&
+    updatesId === connectionsUpdatesId &&
+    serviceAvailability === 'running';
+  const useRpc = () => {
+    if (!socketActive()) return;
+    disconnectConnectionsSocket();
+    failed = true;
+    loading = false;
+    renderControls();
+    renderConnections();
+    startConnectionsPolling();
+  };
+  const watchForSnapshot = () => {
+    if (connectionsSocketTimer) clearTimeout(connectionsSocketTimer);
+    connectionsSocketTimer = setTimeout(useRpc, CONNECTIONS_SOCKET_IDLE_MS);
+  };
 
   socket.subscribe(
-    connectionsSocketUrl,
+    url,
     (msg) => {
-      if (
-        updatesId !== connectionsUpdatesId ||
-        serviceAvailability !== 'running'
-      ) {
-        return;
-      }
+      if (!socketActive()) return;
 
       try {
-        applyConnectionsPayload(JSON.parse(msg) as ClashConnectionsPayload);
+        applyConnectionsPayload(normalizeConnectionsPayload(JSON.parse(msg)));
+        watchForSnapshot();
       } catch (error) {
         logger.error('[MONITORING]', 'connections socket parse failed', error);
       }
     },
-    (_err) => {
-      if (
-        !monitoringMounted ||
-        mountId !== monitoringMountId ||
-        updatesId !== connectionsUpdatesId ||
-        serviceAvailability !== 'running'
-      ) {
-        return;
-      }
-
-      failed = true;
-      loading = false;
-      renderConnections();
-    },
+    useRpc,
   );
+  if (socketActive()) watchForSnapshot();
 }
 
 function startConnectionsUpdates() {
@@ -1488,6 +1511,14 @@ function startConnectionsUpdates() {
   void connectToConnectionsSocket(updatesId);
 }
 
+function disconnectConnectionsSocket() {
+  if (connectionsSocketTimer) clearTimeout(connectionsSocketTimer);
+  connectionsSocketTimer = null;
+  const url = connectionsSocketUrl;
+  connectionsSocketUrl = '';
+  if (url) socket.disconnect(url);
+}
+
 function stopConnectionsUpdates() {
   connectionsUpdatesId += 1;
 
@@ -1495,11 +1526,7 @@ function stopConnectionsUpdates() {
     clearInterval(connectionsPollTimer);
     connectionsPollTimer = null;
   }
-
-  if (connectionsSocketUrl) {
-    socket.disconnect(connectionsSocketUrl);
-    connectionsSocketUrl = '';
-  }
+  disconnectConnectionsSocket();
 }
 
 function setServiceAvailability(next: ServiceAvailability) {
