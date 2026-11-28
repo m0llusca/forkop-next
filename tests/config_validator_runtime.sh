@@ -157,6 +157,35 @@ JSON
 
 validate_fixture "$WORK_DIR/valid.json"
 
+node - "$WORK_DIR" <<'JS'
+const fs = require('fs');
+const workDir = process.argv[2];
+const base = JSON.parse(fs.readFileSync(workDir + '/valid.json', 'utf8'));
+const invalidPaths = {
+  relative: 'var/forkop',
+  parent: '/var/../forkop',
+  cr: '/var/forkop\rconfig',
+  lf: '/var/forkop\nconfig',
+  tab: '/var/forkop\tconfig',
+  nul: '/var/forkop\u0000config',
+};
+for (const key of ['config_path', 'cache_path']) {
+  for (const [name, path] of Object.entries(invalidPaths)) {
+    const settings = { ...base.settings, [key]: path };
+    fs.writeFileSync(workDir + '/' + key + '-' + name + '.json', JSON.stringify({ ...base, settings }));
+  }
+}
+base.settings.config_path = '/etc/sing-box/config.json';
+base.settings.cache_path = '/tmp/sing-box/cache.db';
+fs.writeFileSync(workDir + '/valid-paths.json', JSON.stringify(base));
+JS
+validate_fixture "$WORK_DIR/valid-paths.json"
+for path_key in config_path cache_path; do
+  for kind in relative parent cr lf tab nul; do
+    assert_rejects "$path_key $kind" "$WORK_DIR/$path_key-$kind.json" "Invalid filesystem path in settings.$path_key"
+  done
+done
+
 cat >"$WORK_DIR/bad-dns-duration.json" <<'JSON'
 {
   "settings": {

@@ -68,8 +68,15 @@ component impact and symptom flows without a navigation-triggered mutation/probe
    package format and check migration without resetting existing policies.
    Before network-affecting installation, verify an independent recovery path
    and arm a delayed rollback that does not depend on the active UI/session.
+   First exercise the timer with a disposable configuration on the target and
+   check that closing the SSH session still lets it restore the saved file.
 2. Confirm service startup, DNS, IPv4/IPv6, device policies and connection switching
    on the target network. Compare explanation against actual connection evidence.
+   For a primary DoH detour, check the live sing-box DNS server and selected
+   outbound, send fresh DNS queries from a LAN client, and compare WAN traffic to
+   the resolver and proxy endpoints. For a list-download detour, check the live
+   service listener route and a fresh successful `forkop list_update`, then
+   verify representative IPv4 and IPv6 entries in the active nftables sets.
 3. Import only redacted selected 3x-ui inbound metadata, choose the corresponding
    local connection, and run its explicit HTTPS probe. Compare the current server
    core and any proposed upgrade using the same inbound settings and destinations.

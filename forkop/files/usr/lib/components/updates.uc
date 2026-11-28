@@ -1949,19 +1949,29 @@ function service_proxy_address(settings, purpose) {
 }
 
 function download_to_file(url, filepath, proxy_address) {
-    let attempt = 1;
-    while (attempt <= 3) {
-        let command = command_from_args([ "wget", "-T", "30", "-O", filepath, url ]);
-        if (as_string(proxy_address) != "")
-            command = "http_proxy=" + shell_quote("http://" + as_string(proxy_address)) +
-                " https_proxy=" + shell_quote("http://" + as_string(proxy_address)) + " " + command;
+    let use_proxy = as_string(proxy_address) != "";
+    let args = [
+        "curl", "--disable", "--fail", "--silent", "--location", "--globoff",
+        "--connect-timeout", "10", "--max-time", "30",
+        "--proto", "=http,https", "--proto-redir", "=http,https",
+        "--noproxy", use_proxy ? "" : "*",
+        "--write-out", "%{http_code}", "--output", filepath, "--url", url
+    ];
+    if (use_proxy) {
+        push(args, "--proxy");
+        push(args, "http://" + as_string(proxy_address));
+    }
 
-        if (command_success(command))
+    for (let attempt = 1; attempt <= 3; attempt++) {
+        let status = trim(command_output_from_args(args));
+        if (match(status, /^2[0-9]{2}$/) != null)
             return true;
 
         log_message("Attempt " + attempt + "/3 to download " + as_string(url) + " failed", "warn");
-        command_success_from_args([ "sleep", "2" ]);
-        attempt++;
+        if (!write_file(filepath, ""))
+            return false;
+        if (attempt < 3)
+            command_success_from_args([ "sleep", "2" ]);
     }
 
     return false;

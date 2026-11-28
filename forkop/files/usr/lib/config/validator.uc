@@ -1815,8 +1815,12 @@ function validate_runtime_config(context) {
     for (let path_key in [ "config_path", "cache_path" ]) {
         let raw_path = option(settings, path_key, "");
         if (raw_path != "") {
-            if (substr(raw_path, 0, 1) != "/" || match(raw_path, /[\r\n\t\0]/) != null || contains(split(raw_path, "/"), ".."))
-                fail_validation("Invalid filesystem path in settings." + path_key + ": " + raw_path + ". Aborted.");
+            // A NUL byte inside a ucode regex truncates the pattern.
+            if (substr(raw_path, 0, 1) != "/" ||
+                match(raw_path, /[\r\n\t]/) != null ||
+                index(raw_path, "\u0000") >= 0 ||
+                contains(split(raw_path, "/"), ".."))
+                fail_validation("Invalid filesystem path in settings." + path_key + ". Aborted.");
         }
     }
 
