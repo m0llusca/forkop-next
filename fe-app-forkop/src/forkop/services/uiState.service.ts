@@ -1,6 +1,7 @@
 import { getComponentActionKey } from '../helpers/getComponentActionKey';
 import { normalizeSingBoxVariantFields } from '../helpers/singBoxVariant';
 import type { Forkop } from '../types';
+import { selectDashboardJobs } from '../tabs/dashboard/jobSelection';
 import { getLocalActionOverlay } from './localActionOverlay.service';
 import { store } from './store.service';
 import type { StoreType } from './store.service';
@@ -9,23 +10,6 @@ type UiActionMap = Partial<Forkop.UiState['actions']>;
 
 function isRunningAction(state: { running?: boolean }) {
   return state.running === true;
-}
-
-function shouldRestoreDashboardJob(
-  state: Forkop.UiActionState,
-  feedback?: Forkop.DashboardJobFeedback,
-) {
-  return (
-    isRunningAction(state) &&
-    !(
-      state.job_id &&
-      feedback &&
-      state.job_id === feedback.jobId &&
-      (feedback.state === 'done' ||
-        feedback.state === 'failed' ||
-        feedback.state === 'expired')
-    )
-  );
 }
 
 function getEmptyUpdatesActions(): StoreType['updatesActions'] {
@@ -126,35 +110,32 @@ function applyActionState(actions: UiActionMap = {}) {
   const updatesActions = getEmptyUpdatesActions();
   const diagnosticsActions = getEmptyDiagnosticsActions();
 
-  for (const state of actions.subscription || []) {
-    if (
-      state.section &&
-      shouldRestoreDashboardJob(
-        state,
-        current.sectionsWidget.jobFeedback[state.section]?.subscription,
-      )
-    ) {
-      subscriptionUpdatingSections[state.section] = true;
-    }
+  const { jobFeedback } = current.sectionsWidget;
+  for (const [section, { state }] of selectDashboardJobs(
+    'subscription',
+    actions.subscription || [],
+    jobFeedback,
+  )) {
+    if (state.running) subscriptionUpdatingSections[section] = true;
   }
 
-  for (const state of actions.latency || []) {
-    const feedback = current.sectionsWidget.jobFeedback[state.section]?.latency;
-    if (state.section && shouldRestoreDashboardJob(state, feedback)) {
-      latencyFetchingSections[state.section] = true;
-      const progress = normalizeLatencyProgress(state.progress);
-      const previous = currentLatencyProgressSections[state.section];
-      const olderProgress =
-        feedback &&
-        state.job_id === feedback.jobId &&
-        previous?.total === progress?.total &&
-        (previous?.completed ?? 0) > (progress?.completed ?? 0);
-      if (progress && !olderProgress) {
-        latencyProgressSections[state.section] = progress;
-      } else if (previous) {
-        latencyProgressSections[state.section] = previous;
-      }
-    }
+  for (const [section, { state }] of selectDashboardJobs(
+    'latency',
+    actions.latency || [],
+    jobFeedback,
+  )) {
+    if (!state.running) continue;
+    latencyFetchingSections[section] = true;
+    const progress = normalizeLatencyProgress(state.progress);
+    const previous = currentLatencyProgressSections[section];
+    const feedback = jobFeedback[section]?.latency;
+    const sameJob = !feedback?.jobId || feedback.jobId === state.job_id;
+    const olderProgress =
+      sameJob &&
+      previous?.total === progress?.total &&
+      (previous?.completed ?? 0) > (progress?.completed ?? 0);
+    if (progress && !olderProgress) latencyProgressSections[section] = progress;
+    else if (previous && sameJob) latencyProgressSections[section] = previous;
   }
 
   for (const state of actions.component || []) {

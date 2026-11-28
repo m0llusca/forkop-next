@@ -9,7 +9,11 @@ import { copyToClipboard } from '../../../helpers/copyToClipboard';
 import { showToast } from '../../../helpers/showToast';
 import { prettyBytes } from '../../../helpers/prettyBytes';
 import { renderCopyIcon24 } from '../../../icons';
-import { replaceSectionsPreservingSearch } from './partials/renderSections';
+import {
+  replaceDashboardSections,
+  updateDashboardJobStatus,
+} from './partials/renderSections';
+import { invalidateSourceEvidence } from './partials/sourceEvidence';
 import { CustomForkopMethods, ForkopShellMethods } from '../../methods';
 import {
   logger,
@@ -21,13 +25,7 @@ import {
   store,
   StoreType,
 } from '../../services';
-import {
-  getLatencyTestLabel,
-  renderFlagEmojis,
-  renderSections,
-  renderWidget,
-} from './partials';
-import { updateDashboardJobStatus } from './partials/renderSections';
+import { renderFlagEmojis, renderSections, renderWidget } from './partials';
 import { fetchServicesInfo } from '../../fetchers/fetchServicesInfo';
 import { Forkop } from '../../types';
 import {
@@ -37,11 +35,19 @@ import {
 } from '../../services/runtimeUiState.service';
 import { isActiveLuciTab } from '../../helpers/isActiveLuciTab';
 import { getServiceAvailability } from '../../helpers/serviceAvailability';
+import {
+  dashboardJobOrder,
+  rememberDashboardJob,
+  selectDashboardJobs,
+  type DashboardJobState,
+} from './jobSelection';
 
 const SECTIONS_REFRESH_INTERVAL_MS = 10000;
 const TELEMETRY_RPC_POLL_INTERVAL_MS = 3000;
+const TELEMETRY_SOCKET_IDLE_MS = 5000;
 let telemetryPollTimer: ReturnType<typeof setInterval> | null = null;
 let telemetryPolling = false;
+let stopDirectTelemetry: (() => void) | null = null;
 let previousTelemetry: {
   downloadTotal: number;
   uploadTotal: number;
@@ -54,9 +60,7 @@ type ConnectionsSnapshot = {
   connections?: unknown[];
   memory?: number;
 };
-const LATENCY_TEST_BUTTON_CLASS = 'dashboard-sections-grid-item-test-latency';
-const LATENCY_TEST_BUTTON_LABEL_CLASS =
-  'dashboard-sections-grid-item-test-latency__label';
+const renderedSectionState = new WeakMap<HTMLElement, string>();
 let sectionsRefreshTimer: ReturnType<typeof setInterval> | null = null;
 let sectionsRefreshPromise: Promise<boolean> | null = null;
 let sectionsRefreshQueued = false;
@@ -76,6 +80,9 @@ const handledJobs = {
 };
 
 if (typeof window !== 'undefined') {
+  window.addEventListener('forkop:configuration-changed', () =>
+    invalidateSourceEvidence(),
+  );
   window.addEventListener('pagehide', () => {
     pageUnloading = true;
   });
@@ -303,64 +310,6 @@ function setLatencyFetching(
   });
 }
 
-type DashboardJobState =
-  | Forkop.LatencyActionState
-  | Forkop.SubscriptionUpdateJobState;
-
-interface DashboardJobOrder {
-  jobId: string;
-  startedAt: number;
-  tick: number;
-  updatedAt: number;
-}
-
-const lastDashboardJob = {
-  latency: new Map<string, { order: DashboardJobOrder; local: boolean }>(),
-  subscription: new Map<string, { order: DashboardJobOrder; local: boolean }>(),
-};
-
-function dashboardJobOrder(
-  jobId: string,
-  state?: DashboardJobState,
-): DashboardJobOrder {
-  // Both workers generate their IDs from the router's seconds and fractional tick.
-  const timestamp = /^(\d+)-(\d+)$/.exec(jobId);
-  return {
-    jobId,
-    startedAt: timestamp ? Number(timestamp[1]) : (state?.started_at ?? 0),
-    tick: Number(timestamp?.[2] ?? 0),
-    updatedAt: state?.updated_at ?? 0,
-  };
-}
-
-function compareDashboardJobs(
-  left: DashboardJobOrder,
-  right: DashboardJobOrder,
-) {
-  return (
-    left.startedAt - right.startedAt ||
-    left.tick - right.tick ||
-    left.updatedAt - right.updatedAt ||
-    left.jobId.localeCompare(right.jobId)
-  );
-}
-
-function rememberDashboardJob(
-  kind: Forkop.DashboardJobKind,
-  sectionName: string,
-  order: DashboardJobOrder,
-  local = false,
-) {
-  const jobs = lastDashboardJob[kind];
-  const previous = jobs.get(sectionName);
-  if (previous?.order.jobId === order.jobId) {
-    if (compareDashboardJobs(order, previous.order) > 0)
-      jobs.set(sectionName, { order, local: previous.local || local });
-  } else {
-    jobs.set(sectionName, { order, local });
-  }
-}
-
 function setJobFeedback(
   kind: Forkop.DashboardJobKind,
   sectionName: string,
@@ -451,7 +400,10 @@ function finishDashboardJob(
     else showToast(_('Failed to update subscriptions'), 'error');
   }
   if (done || kind === 'latency') void fetchDashboardSections({ force: true });
-  if (done && kind === 'subscription') void fetchServicesInfo();
+  if (kind === 'subscription') {
+    invalidateSourceEvidence(sectionName);
+    if (done) void fetchServicesInfo();
+  }
 }
 
 async function followDashboardJob(
@@ -520,48 +472,27 @@ async function followDashboardJob(
   }
 }
 
-function isRelevantReportedJob(
-  kind: Forkop.DashboardJobKind,
-  section: string,
-  order: DashboardJobOrder,
-  state: DashboardJobState,
-) {
-  const feedback = store.get().sectionsWidget.jobFeedback[section]?.[kind];
-  if (feedback?.state === 'starting') return false;
-  if (feedback?.jobId === order.jobId)
-    return feedback.state !== 'interrupted' || state.running === false;
-  const last = lastDashboardJob[kind].get(section);
-  if (
-    last?.local &&
-    (feedback?.state === 'checking' ||
-      feedback?.state === 'running' ||
-      feedback?.state === 'interrupted')
-  )
-    return false;
-  return !last || compareDashboardJobs(order, last.order) > 0;
-}
-
 function followDashboardActionsFromUiState(uiState: Forkop.UiState) {
+  const { jobFeedback } = store.get().sectionsWidget;
   for (const kind of ['subscription', 'latency'] as const) {
-    const latest = new Map<
-      string,
-      { order: DashboardJobOrder; state: DashboardJobState }
-    >();
-    for (const state of uiState.actions[kind] || []) {
-      if (!state.job_id || handledJobs[kind].has(state.job_id)) continue;
-      if (state.section) {
-        const order = dashboardJobOrder(state.job_id, state);
-        if (!isRelevantReportedJob(kind, state.section, order, state)) continue;
-        const current = latest.get(state.section);
-        if (!current || compareDashboardJobs(order, current.order) > 0)
-          latest.set(state.section, { order, state });
-      } else if (state.running === false) {
+    const states = uiState.actions[kind] || [];
+    for (const [
+      section,
+      { order, state },
+    ] of selectDashboardJobs<DashboardJobState>(kind, states, jobFeedback))
+      void followDashboardJob(kind, section, order.jobId, state);
+
+    for (const state of states) {
+      if (
+        !state.section &&
+        state.running === false &&
+        state.job_id &&
+        !handledJobs[kind].has(state.job_id)
+      ) {
         handledJobs[kind].add(state.job_id);
         void ForkopShellMethods.uiActionAck(kind, state.job_id);
       }
     }
-    for (const [section, { order, state }] of latest)
-      void followDashboardJob(kind, section, order.jobId, state);
   }
 }
 
@@ -588,6 +519,10 @@ function stopActionStateWatcher() {
 
 function applyBandwidth(data: { up: number; down: number }) {
   store.set({ bandwidthWidget: { loading: false, failed: false, data } });
+}
+
+function validTelemetryValue(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
 function applyConnectionsSnapshot(snapshot: ConnectionsSnapshot) {
@@ -643,10 +578,8 @@ async function pollTelemetrySnapshot(dataUpdatesId: number) {
     }
     const snapshot = response.data as ConnectionsSnapshot;
     if (
-      !Number.isFinite(snapshot.downloadTotal) ||
-      snapshot.downloadTotal < 0 ||
-      !Number.isFinite(snapshot.uploadTotal) ||
-      snapshot.uploadTotal < 0
+      !validTelemetryValue(snapshot.downloadTotal) ||
+      !validTelemetryValue(snapshot.uploadTotal)
     ) {
       throw new Error('invalid controller traffic counters');
     }
@@ -735,88 +668,77 @@ async function connectToClashSockets(dataUpdatesId: number) {
     return;
   }
   const clashApiSecret = encodeURIComponent(settings?.yacd_secret_key || '');
+  const unsubscribe: Array<() => void> = [];
+  const isCurrent = () =>
+    stopDirectTelemetry === stop && canUpdateTelemetry(dataUpdatesId);
+  const stop = () => {
+    if (stopDirectTelemetry === stop) stopDirectTelemetry = null;
+    for (const dispose of unsubscribe.splice(0)) dispose();
+  };
+  const useRpc = () => {
+    if (!isCurrent()) return;
+    stop();
+    startTelemetryPolling(dataUpdatesId);
+  };
+  stopDirectTelemetry = stop;
 
-  socket.subscribe(
-    `${getClashWsUrl()}/traffic?token=${clashApiSecret}`,
-    (msg) => {
-      if (
-        dataUpdatesId !== dashboardDataUpdatesId ||
-        getDashboardServiceAvailability() === 'stopped'
-      ) {
+  function watch(
+    path: 'traffic' | 'connections',
+    apply: (frame: Record<string, unknown>) => boolean,
+  ) {
+    if (!isCurrent()) return;
+    const url = `${getClashWsUrl()}/${path}?token=${clashApiSecret}`;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(useRpc, TELEMETRY_SOCKET_IDLE_MS);
+    };
+    const receive = (message: string) => {
+      if (!isCurrent()) return;
+      let frame: unknown;
+      try {
+        frame = JSON.parse(message);
+      } catch {
         return;
       }
-
-      const parsedMsg = JSON.parse(msg);
-
-      applyBandwidth({ up: parsedMsg.up, down: parsedMsg.down });
-    },
-    (_err) => {
       if (
-        dataUpdatesId !== dashboardDataUpdatesId ||
-        getDashboardServiceAvailability() === 'stopped'
-      ) {
-        return;
-      }
+        frame &&
+        typeof frame === 'object' &&
+        apply(frame as Record<string, unknown>) &&
+        isCurrent()
+      )
+        arm();
+    };
+    unsubscribe.push(() => {
+      clearTimeout(timer);
+      socket.unsubscribe(url, receive, useRpc);
+    });
+    arm();
+    socket.subscribe(url, receive, useRpc);
+  }
 
-      logger.error(
-        '[DASHBOARD]',
-        'connectToClashSockets - traffic: failed to connect to',
-        getClashWsUrl(),
-      );
-      store.set({
-        bandwidthWidget: {
-          loading: false,
-          failed: true,
-          data: { up: 0, down: 0 },
-        },
-      });
-    },
-  );
-
-  socket.subscribe(
-    `${getClashWsUrl()}/connections?token=${clashApiSecret}`,
-    (msg) => {
-      if (
-        dataUpdatesId !== dashboardDataUpdatesId ||
-        getDashboardServiceAvailability() === 'stopped'
-      ) {
-        return;
-      }
-
-      const parsedMsg = JSON.parse(msg);
-
-      applyConnectionsSnapshot(parsedMsg);
-    },
-    (_err) => {
-      if (
-        dataUpdatesId !== dashboardDataUpdatesId ||
-        getDashboardServiceAvailability() === 'stopped'
-      ) {
-        return;
-      }
-
-      logger.error(
-        '[DASHBOARD]',
-        'connectToClashSockets - connections: failed to connect to',
-        getClashWsUrl(),
-      );
-      store.set({
-        trafficTotalWidget: {
-          loading: false,
-          failed: true,
-          data: { downloadTotal: 0, uploadTotal: 0 },
-        },
-        systemInfoWidget: {
-          loading: false,
-          failed: true,
-          data: {
-            connections: 0,
-            memory: 0,
-          },
-        },
-      });
-    },
-  );
+  watch('traffic', ({ up, down }) => {
+    if (!validTelemetryValue(up) || !validTelemetryValue(down)) return false;
+    applyBandwidth({ up, down });
+    return true;
+  });
+  watch('connections', (frame) => {
+    const { downloadTotal, uploadTotal, connections, memory } = frame;
+    if (
+      !validTelemetryValue(downloadTotal) ||
+      !validTelemetryValue(uploadTotal) ||
+      (connections !== null && !Array.isArray(connections)) ||
+      !validTelemetryValue(memory)
+    )
+      return false;
+    applyConnectionsSnapshot({
+      downloadTotal,
+      uploadTotal,
+      connections: connections ?? [],
+      memory,
+    });
+    return true;
+  });
 }
 
 function getDashboardServiceAvailability() {
@@ -844,7 +766,7 @@ function stopDashboardDataUpdates() {
   }
 
   sectionsRefreshQueued = false;
-  socket.resetAll();
+  stopDirectTelemetry?.();
 }
 
 function startDashboardDataUpdates() {
@@ -1589,7 +1511,7 @@ function shallowRecordEqual<T>(
   return leftKeys.every((key) => left[key] === right[key]);
 }
 
-function canUpdateLatencyProgressInline(
+function canUpdateSectionsInline(
   prev: StoreType['sectionsWidget'],
   next: StoreType['sectionsWidget'],
 ) {
@@ -1599,73 +1521,51 @@ function canUpdateLatencyProgressInline(
     prev.stale === next.stale &&
     prev.data === next.data &&
     shallowRecordEqual(
-      prev.latencyFetchingSections,
-      next.latencyFetchingSections,
-    ) &&
-    shallowRecordEqual(
-      prev.subscriptionUpdatingSections,
-      next.subscriptionUpdatingSections,
-    ) &&
-    shallowRecordEqual(
       prev.selectorSwitchingSections,
       next.selectorSwitchingSections,
     )
   );
 }
 
-function findLatencyTestButton(container: HTMLElement, sectionName: string) {
-  return Array.from(
-    container.querySelectorAll<HTMLButtonElement>(
-      `.${LATENCY_TEST_BUTTON_CLASS}`,
-    ),
-  ).find((button) => button.dataset.latencySection === sectionName);
+function sectionJobStatus(
+  section: string,
+  widget: StoreType['sectionsWidget'],
+) {
+  return {
+    jobFeedback: widget.jobFeedback[section],
+    latencyFetching: Boolean(widget.latencyFetchingSections[section]),
+    subscriptionUpdating: Boolean(widget.subscriptionUpdatingSections[section]),
+    latencyProgress: widget.latencyProgressSections[section],
+  };
 }
 
-function updateLatencyProgressInline(
-  sectionsWidget: StoreType['sectionsWidget'],
+function updateSectionStatus(
+  node: HTMLElement,
+  section: string,
+  widget: StoreType['sectionsWidget'],
 ) {
-  const container = document.getElementById('dashboard-sections-grid');
-
-  if (!container) {
-    return false;
-  }
-
-  const sectionNodes = Array.from(
-    container.querySelectorAll<HTMLElement>('[data-connection-section]'),
+  const state = sectionJobStatus(section, widget);
+  updateDashboardJobStatus(
+    node,
+    state.jobFeedback,
+    state.latencyFetching,
+    state.subscriptionUpdating,
+    state.latencyProgress,
   );
-  for (const section of sectionsWidget.data) {
-    const node = sectionNodes.find(
-      (item) => item.dataset.connectionSection === section.sectionName,
-    );
-    if (!node) return false;
-    updateDashboardJobStatus(
-      node,
-      sectionsWidget.jobFeedback[section.sectionName],
-      Boolean(sectionsWidget.latencyFetchingSections[section.sectionName]),
-      Boolean(sectionsWidget.subscriptionUpdatingSections[section.sectionName]),
-    );
-    if (!sectionsWidget.latencyFetchingSections[section.sectionName]) {
-      continue;
-    }
+}
 
-    const button = findLatencyTestButton(node, section.sectionName);
-    const label = button?.querySelector<HTMLElement>(
-      `.${LATENCY_TEST_BUTTON_LABEL_CLASS}`,
-    );
+function updateSectionStatusesInline(widget: StoreType['sectionsWidget']) {
+  const container = document.getElementById('dashboard-sections-grid');
+  if (!container) return false;
 
-    if (!label) {
-      return false;
-    }
-
-    const text = getLatencyTestLabel(
-      sectionsWidget.latencyProgressSections[section.sectionName],
-    );
-
-    if (label.textContent !== text) {
-      label.textContent = text;
-    }
+  const sectionNodes = container.querySelectorAll<HTMLElement>(
+    '[data-connection-section]',
+  );
+  if (sectionNodes.length !== widget.data.length) return false;
+  for (const node of sectionNodes) {
+    const section = node.dataset.connectionSection;
+    if (section) updateSectionStatus(node, section, widget);
   }
-
   return true;
 }
 
@@ -1716,28 +1616,34 @@ async function renderSectionsWidget() {
     });
   }
 
-  const renderedWidgets = sectionsWidget.data.map((section) =>
-    renderSections({
+  const previousNodes = new Map(
+    [
+      ...container.querySelectorAll<HTMLElement>(
+        ':scope > [data-connection-section]',
+      ),
+    ].map((node) => [node.dataset.connectionSection, node]),
+  );
+  const renderedWidgets = sectionsWidget.data.map((section) => {
+    const name = section.sectionName;
+    const selectorSwitchingTag = sectionsWidget.selectorSwitchingSections[name];
+    const model = JSON.stringify([section, selectorSwitchingTag]);
+    const previous = previousNodes.get(name);
+    if (previous && renderedSectionState.get(previous) === model) {
+      updateSectionStatus(previous, name, sectionsWidget);
+      return previous;
+    }
+    const node = renderSections({
       loading: sectionsWidget.loading,
       failed: sectionsWidget.failed,
       section,
-      latencyFetching: Boolean(
-        sectionsWidget.latencyFetchingSections[section.sectionName],
-      ),
-      latencyProgress:
-        sectionsWidget.latencyProgressSections[section.sectionName],
-      subscriptionUpdating: Boolean(
-        sectionsWidget.subscriptionUpdatingSections[section.sectionName],
-      ),
-      jobFeedback: sectionsWidget.jobFeedback[section.sectionName],
+      ...sectionJobStatus(name, sectionsWidget),
       onCheckJob: (kind) => {
         const feedback =
           store.get().sectionsWidget.jobFeedback[section.sectionName]?.[kind];
         if (feedback?.state === 'interrupted' && feedback.jobId)
           void followDashboardJob(kind, section.sectionName, feedback.jobId);
       },
-      selectorSwitchingTag:
-        sectionsWidget.selectorSwitchingSections[section.sectionName],
+      selectorSwitchingTag,
       onTestLatency: (tag) => {
         if (section.withTagSelect) {
           if (Array.isArray(tag)) {
@@ -1773,11 +1679,13 @@ async function renderSectionsWidget() {
       onUpdateSubscription: (section) => {
         void handleUpdateSubscription(section);
       },
-    }),
-  );
+    });
+    renderedSectionState.set(node, model);
+    return node;
+  });
 
   return preserveScrollForPage(() => {
-    replaceSectionsPreservingSearch(
+    replaceDashboardSections(
       container,
       renderedWidgets.length
         ? renderedWidgets
@@ -1967,10 +1875,8 @@ async function onStoreUpdate(
 ) {
   if (diff.sectionsWidget) {
     const inlineUpdated =
-      canUpdateLatencyProgressInline(
-        prev.sectionsWidget,
-        next.sectionsWidget,
-      ) && updateLatencyProgressInline(next.sectionsWidget);
+      canUpdateSectionsInline(prev.sectionsWidget, next.sectionsWidget) &&
+      updateSectionStatusesInline(next.sectionsWidget);
 
     if (!inlineUpdated) {
       renderSectionsWidget();

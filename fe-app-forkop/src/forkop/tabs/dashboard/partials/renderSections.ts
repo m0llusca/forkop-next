@@ -9,33 +9,115 @@ import { isCopyableProxyLink, svgEl } from '../../../../helpers';
 import { prettyBytes } from '../../../../helpers/prettyBytes';
 import { Forkop } from '../../../types';
 import { renderFlagEmojis } from './renderFlagEmojis';
-import { renderSourceEvidence } from './sourceEvidence';
+import {
+  renderSourceEvidence,
+  restoreSourceEvidenceDisclosure,
+} from './sourceEvidence';
 import { createActionMenu } from '../../../workspace/actionMenu';
 
 // Only the mounted dashboard session owns this display preference. It is never
 // written to UCI or used to choose URLTest members or latency targets.
 const localSearch = new Map<string, string>();
 
-export function replaceSectionsPreservingSearch(
+function disclosureKey(node: HTMLDetailsElement) {
+  return node.dataset.sourceEvidence !== undefined ? 'sources' : 'actions';
+}
+
+function controlKey(control: HTMLElement) {
+  const row = control.closest<HTMLElement>('[data-outbound-row]')?.dataset
+    .outboundRow;
+  const disclosure = control.closest<HTMLDetailsElement>('details');
+  const job = control.closest<HTMLElement>('[data-dashboard-job]')?.dataset
+    .dashboardJob;
+  const identity = control.matches('[data-node-search]')
+    ? 'search'
+    : control.matches('[data-latency-section]')
+      ? 'latency'
+      : control.matches('[data-outbound-select]')
+        ? 'select'
+        : control.matches('[data-dashboard-subscription]')
+          ? 'subscription'
+          : control.matches('summary')
+            ? 'summary'
+            : control.getAttribute('aria-label') || control.textContent?.trim();
+  return JSON.stringify([
+    row,
+    disclosure && disclosureKey(disclosure),
+    job,
+    identity,
+  ]);
+}
+
+export function replaceDashboardSections(
   container: HTMLElement,
   nodes: HTMLElement[],
 ) {
-  const active =
-    document.activeElement instanceof HTMLInputElement &&
-    container.contains(document.activeElement)
-      ? document.activeElement
-      : null;
-  const section = active?.dataset.nodeSearch;
-  const start = active?.selectionStart,
-    end = active?.selectionEnd;
-  container.replaceChildren(...nodes);
-  if (section) {
+  const active = document.activeElement;
+  const ownedFocus =
+    active instanceof HTMLElement && container.contains(active) ? active : null;
+  const activeSection = ownedFocus?.closest<HTMLElement>(
+    '[data-connection-section]',
+  )?.dataset.connectionSection;
+  const position =
+    ownedFocus instanceof HTMLInputElement
+      ? ([ownedFocus.selectionStart, ownedFocus.selectionEnd] as const)
+      : undefined;
+  const retained = new Set(nodes);
+  for (const child of [...container.children]) {
+    if (retained.has(child as HTMLElement)) continue;
+    const replacement = nodes.find(
+      (node) =>
+        node.dataset.connectionSection ===
+        (child as HTMLElement).dataset.connectionSection,
+    );
+    if (replacement?.dataset.connectionSection) {
+      const open = new Set(
+        [...child.querySelectorAll<HTMLDetailsElement>('details[open]')].map(
+          disclosureKey,
+        ),
+      );
+      for (const disclosure of replacement.querySelectorAll<HTMLDetailsElement>(
+        'details',
+      )) {
+        if (!open.has(disclosureKey(disclosure))) continue;
+        if (disclosure.dataset.sourceEvidence !== undefined)
+          restoreSourceEvidenceDisclosure(disclosure);
+        else disclosure.open = true;
+      }
+      child.replaceWith(replacement);
+    } else child.remove();
+  }
+  // Reorder or insert only the sections whose position actually changed.
+  nodes.forEach((node, index) => {
+    if (container.children[index] !== node)
+      container.insertBefore(node, container.children[index] || null);
+  });
+  if (ownedFocus && activeSection && document.activeElement !== ownedFocus) {
+    const section = nodes.find(
+      (node) => node.dataset.connectionSection === activeSection,
+    );
+    const key = controlKey(ownedFocus);
     const replacement = [
-      ...container.querySelectorAll<HTMLInputElement>('[data-node-search]'),
-    ].find((input) => input.dataset.nodeSearch === section);
-    replacement?.focus({ preventScroll: true });
-    if (replacement && start != null && end != null)
-      replacement.setSelectionRange(start, end);
+      ...(section?.querySelectorAll<HTMLElement>('button, summary, input, a') ||
+        []),
+    ].find(
+      (node) =>
+        controlKey(node) === key &&
+        !node.matches(':disabled') &&
+        !node.closest('[hidden]'),
+    );
+    const fallback =
+      section?.querySelector<HTMLElement>('.fkp-action-menu > summary') ||
+      section?.querySelector<HTMLElement>(
+        '.fkp_dashboard-page__outbound-section__title-section__title',
+      );
+    (replacement || fallback)?.focus({ preventScroll: true });
+    if (
+      replacement instanceof HTMLInputElement &&
+      position?.[0] != null &&
+      position[1] != null
+    )
+      replacement.setSelectionRange(position[0], position[1]);
   }
 }
 
@@ -251,19 +333,26 @@ function renderSubscriptionUpdateAction(
       click: (event: MouseEvent) => {
         event.preventDefault();
         event.stopPropagation();
-        if (subscriptionUpdating) {
-          return;
-        }
-
         onUpdateSubscription(section);
       },
     },
-    subscriptionUpdating
-      ? [renderLoaderCircleIcon24(), _('Update subscriptions')]
-      : _('Update subscriptions'),
+    [renderJobSpinner(subscriptionUpdating), _('Update subscriptions')],
   );
   button.setAttribute('data-dashboard-subscription', '');
   return button;
+}
+
+function renderJobSpinner(busy: boolean) {
+  const spinner = E(
+    'span',
+    {
+      class: 'fkp-dashboard-job-spinner',
+      hidden: !busy,
+    },
+    renderLoaderCircleIcon24(),
+  );
+  spinner.setAttribute('aria-hidden', 'true');
+  return spinner;
 }
 
 export function getLatencyTestLabel(
@@ -352,6 +441,7 @@ export function updateDashboardJobStatus(
   jobs: IRenderSectionsProps['jobFeedback'],
   latencyFetching: boolean,
   subscriptionUpdating: boolean,
+  latencyProgress?: Forkop.LatencyActionProgress,
 ) {
   for (const kind of ['latency', 'subscription'] as const) {
     const node = section.querySelector<HTMLElement>(
@@ -369,10 +459,25 @@ export function updateDashboardJobStatus(
         ? '[data-latency-section]'
         : '[data-dashboard-subscription]',
     );
-    if (primary)
-      primary.disabled =
-        recheck ||
-        (kind === 'latency' ? latencyFetching : subscriptionUpdating);
+    const busy = kind === 'latency' ? latencyFetching : subscriptionUpdating;
+    if (primary) {
+      primary.disabled = recheck || busy;
+      primary.setAttribute('aria-busy', String(busy));
+      primary
+        .querySelector('.fkp-dashboard-job-spinner')
+        ?.toggleAttribute('hidden', !busy);
+      if (kind === 'latency') {
+        const label = primary.querySelector(
+          '.dashboard-sections-grid-item-test-latency__label',
+        );
+        const value = getLatencyTestLabel(busy ? latencyProgress : undefined);
+        if (label && label.textContent !== value) label.textContent = value;
+      } else {
+        const menu = primary.closest('details');
+        if (menu && busy) menu.dataset.busy = 'true';
+        else if (menu) delete menu.dataset.busy;
+      }
+    }
     node.hidden = !feedback;
     if (status.textContent !== message) status.textContent = message;
     check.hidden = !recheck;
@@ -670,12 +775,27 @@ function renderDefaultState({
         { class: 'fkp_dashboard-page__outbound-section__title-section' },
         [
           E(
-            'div',
+            'h2',
             {
               class:
                 'fkp_dashboard-page__outbound-section__title-section__title',
+              tabIndex: -1,
             },
             section.displayName,
+          ),
+          E('div', { class: 'fkp-dashboard-jobs' }, [
+            renderJobStatus('latency', onCheckJob),
+            renderJobStatus('subscription', onCheckJob),
+          ]),
+          E(
+            'div',
+            {
+              class: 'fkp_dashboard-page__outbound-grid fkp-dashboard-current',
+              hidden: !rows.some(({ outbound }) => outbound.selected),
+            },
+            rows
+              .filter(({ outbound }) => outbound.selected)
+              .map(({ node }) => node),
           ),
           E(
             'div',
@@ -696,33 +816,21 @@ function renderDefaultState({
                   click: (event: MouseEvent) => {
                     event.preventDefault();
                     event.stopPropagation();
-                    if (latencyFetching) {
-                      return;
-                    }
-
                     testLatency();
                   },
                 },
-                latencyFetching
-                  ? [
-                      renderLoaderCircleIcon24(),
-                      E(
-                        'span',
-                        {
-                          class:
-                            'dashboard-sections-grid-item-test-latency__label',
-                        },
-                        getLatencyTestLabel(latencyProgress),
-                      ),
-                    ]
-                  : E(
-                      'span',
-                      {
-                        class:
-                          'dashboard-sections-grid-item-test-latency__label',
-                      },
-                      _('Test latency'),
+                [
+                  renderJobSpinner(latencyFetching),
+                  E(
+                    'span',
+                    {
+                      class: 'dashboard-sections-grid-item-test-latency__label',
+                    },
+                    getLatencyTestLabel(
+                      latencyFetching ? latencyProgress : undefined,
                     ),
+                  ),
+                ],
               ),
               createActionMenu(
                 'Ещё',
@@ -730,6 +838,20 @@ function renderDefaultState({
                   ...(subscriptionUpdateAction
                     ? [subscriptionUpdateAction]
                     : []),
+                  E(
+                    'button',
+                    {
+                      type: 'button',
+                      click: (event: MouseEvent) => {
+                        const root = event.currentTarget as HTMLElement;
+                        navigateToRule(root, {
+                          kind: 'create',
+                          option: 'subscription_url',
+                        });
+                      },
+                    },
+                    'Добавить подключение',
+                  ),
                   E(
                     'button',
                     {
@@ -769,21 +891,20 @@ function renderDefaultState({
           ),
         ],
       ),
-      renderJobStatus('latency', onCheckJob),
-      renderJobStatus('subscription', onCheckJob),
       searchControls,
       ...(section.subscriptionSourceCount
         ? [
             renderSourceEvidence(
               section.sectionName,
               section.subscriptionSourceCount,
-              section.sourceEvidence,
             ),
           ]
         : []),
       E('div', { class: 'fkp_dashboard-page__outbound-grid' }, [
         ...metadataNodes,
-        ...rows.map(({ node }) => node),
+        ...rows
+          .filter(({ outbound }) => !outbound.selected)
+          .map(({ node }) => node),
       ]),
     ],
   );
@@ -792,6 +913,7 @@ function renderDefaultState({
     jobFeedback,
     latencyFetching,
     subscriptionUpdating,
+    latencyProgress,
   );
   return result;
 }

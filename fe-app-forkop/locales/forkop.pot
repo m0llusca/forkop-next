@@ -3938,3 +3938,27 @@ msgstr ""
 
 msgid "Retry loading components"
 msgstr ""
+
+msgid "Diagnostics completed at %s"
+msgstr ""
+
+msgid "Configuration or service state changed since these checks began. Run diagnostics again."
+msgstr ""
+
+msgid "Main DNS through selected rule"
+msgstr ""
+
+msgid "Rule for main DNS"
+msgstr ""
+
+msgid "Refresh source history"
+msgstr ""
+
+msgid "Loading source history…"
+msgstr ""
+
+msgid "Source history unavailable."
+msgstr ""
+
+msgid "Showing previous source history."
+msgstr ""

@@ -94,6 +94,19 @@ export function createActionMenu(
 
   details.append(summary, popover);
 
+  const restoreTriggerFocus = () => {
+    if (
+      summary.isConnected &&
+      details.contains(summary) &&
+      summary.getAttribute('aria-disabled') !== 'true' &&
+      !summary.closest(
+        '[hidden], [inert], [aria-hidden="true"], [data-tab-active="false"]',
+      )
+    ) {
+      summary.focus();
+    }
+  };
+
   details.addEventListener('toggle', () => {
     const doc = details.ownerDocument;
     ensureDocumentDismissal(doc);
@@ -123,7 +136,7 @@ export function createActionMenu(
       event.preventDefault();
       event.stopPropagation();
       details.open = false;
-      summary.focus();
+      restoreTriggerFocus();
       return;
     }
     if (
@@ -158,7 +171,11 @@ export function createActionMenu(
     const target = event.target instanceof Element ? event.target : null;
     const button = target?.closest('button');
     if (button && popover.contains(button) && !button.disabled) {
+      const focusedInside = popover.contains(
+        details.ownerDocument.activeElement,
+      );
       details.open = false;
+      if (focusedInside) restoreTriggerFocus();
     }
   });
 

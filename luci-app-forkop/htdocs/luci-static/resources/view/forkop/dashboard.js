@@ -46,7 +46,7 @@ function createDashboardContent(section) {
     actionsWrap.className = "fkp-workspace-sources-actions";
     actionsWrap.append(add, edit);
     sources.append(help, actionsWrap, status);
-    root.append(sources, main.DashboardTab.render());
+    root.append(main.DashboardTab.render(), sources);
     return root;
   };
 }

@@ -437,3 +437,55 @@ it('uses fresh shared service evidence off-home while retaining unknown for the 
   });
   expect(service.textContent).toContain('недоступно');
 });
+
+it('shows the last confirmation instead of a green service mark when the router is unreachable', () => {
+  const { root } = nativeMap();
+  mountForkopWorkspace(root);
+  primary(root, 'servers').click();
+  const service = root.querySelector<HTMLElement>('.fkp-workspace-service')!;
+  const timestamp = root.querySelector<HTMLTimeElement>(
+    '.fkp-workspace-status time',
+  );
+  const lastConfirmedAt = 1_700_000_000_000;
+  const freshness = {
+    lastConfirmedAt,
+    lastConfirmedService: { running: 1, status: 'running' },
+    unavailable: false,
+  };
+  store.set({
+    servicesInfoWidget: {
+      loading: false,
+      failed: false,
+      data: {
+        singbox: 1,
+        forkopRunning: 1,
+        forkopEnabled: 1,
+        forkopStatus: 'running',
+      },
+    },
+    runtimeUiStateFreshness: freshness,
+  });
+  expect(service.dataset.state).toBe('running');
+
+  const serviceWidget = store.get().servicesInfoWidget;
+  store.set({
+    servicesInfoWidget: {
+      ...serviceWidget,
+      data: {
+        ...serviceWidget.data,
+        forkopRunning: 0,
+        forkopStatus: 'stopped',
+      },
+    },
+    runtimeUiStateFreshness: { ...freshness, unavailable: true },
+  });
+  expect(service.dataset.state).toBe('error');
+  expect(service.textContent).toBe('Не удалось обновить состояние роутера');
+  expect(timestamp?.dateTime).toBe(new Date(lastConfirmedAt).toISOString());
+  expect(timestamp?.parentElement?.hidden).toBe(false);
+  expect(timestamp?.parentElement?.textContent).toContain('Сервис работал');
+
+  store.set({ runtimeUiStateFreshness: freshness });
+  expect(service.dataset.state).toBe('stopped');
+  expect(timestamp?.parentElement?.hidden).toBe(true);
+});

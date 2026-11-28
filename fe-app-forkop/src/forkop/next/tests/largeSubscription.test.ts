@@ -2,36 +2,77 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   renderSections,
-  replaceSectionsPreservingSearch,
+  replaceDashboardSections,
 } from '../../tabs/dashboard/partials/renderSections';
-import { renderSourceEvidence } from '../../tabs/dashboard/partials/sourceEvidence';
+import {
+  invalidateSourceEvidence,
+  renderSourceEvidence,
+} from '../../tabs/dashboard/partials/sourceEvidence';
 
-afterEach(() => vi.unstubAllGlobals());
+const { executeShellCommand } = vi.hoisted(() => ({
+  executeShellCommand: vi.fn(),
+}));
 
-it('names missing source history and preserves successful import evidence beside a failed attempt', () => {
-  const missing = renderSourceEvidence('main', 1);
+vi.mock('../../../helpers/executeShellCommand', () => ({
+  executeShellCommand,
+}));
+
+afterEach(() => {
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
+
+function evidenceResponse(section: string, sources: unknown[]) {
+  return {
+    code: 0,
+    stdout: JSON.stringify({ success: true, data: { section, sources } }),
+  };
+}
+
+function openHistory(node: HTMLDetailsElement) {
+  node.open = true;
+  node.dispatchEvent(new Event('toggle'));
+}
+
+async function settleHistory() {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+it('loads history on disclosure, retaining prior evidence when refresh fails', async () => {
+  executeShellCommand.mockReset();
+  executeShellCommand.mockResolvedValueOnce(evidenceResponse('empty', []));
+  const missing = renderSourceEvidence('empty', 1);
+  expect(executeShellCommand).not.toHaveBeenCalled();
+  openHistory(missing);
+  expect(missing.textContent).toContain('Loading source history…');
+  await settleHistory();
   expect(missing.textContent).toContain('Последняя удача: неизвестно');
   expect(missing.textContent).toContain('Последняя попытка: неизвестно');
-  const node = renderSourceEvidence('main', 1, [
-    {
-      id: 'main-subscription-1',
-      index: 1,
-      usedBy: ['main'],
-      evidence: {
-        status: 'failed',
-        lastAttempt: 200,
-        lastSuccess: 100,
-        error: 'download_or_import_failed',
-        import: {
-          added: 3,
-          accepted: 5,
-          skipped: 2,
-          duplicates: null,
-          unsupported: null,
+  executeShellCommand.mockResolvedValueOnce(
+    evidenceResponse('main', [
+      {
+        id: 'main-subscription-1',
+        index: 1,
+        usedBy: ['main'],
+        evidence: {
+          status: 'failed',
+          lastAttempt: 200,
+          lastSuccess: 100,
+          error: 'download_or_import_failed',
+          import: {
+            added: 3,
+            accepted: 5,
+            skipped: 2,
+            duplicates: null,
+            unsupported: null,
+          },
         },
       },
-    },
-  ]);
+    ]),
+  );
+  const node = renderSourceEvidence('main', 1);
+  openHistory(node);
+  await settleHistory();
   expect(node.textContent).toContain('Добавлено: 3');
   expect(node.textContent).toContain('Пропущено: 2');
   expect(node.textContent).toContain('Дубликаты: неизвестно');
@@ -39,6 +80,51 @@ it('names missing source history and preserves successful import evidence beside
   expect(node.textContent).toContain('Используется: main');
   expect(node.textContent).toContain('Последний рабочий набор сохранён');
   expect(node.textContent).toContain('Назначить трафик');
+
+  executeShellCommand.mockResolvedValueOnce({ code: 1, stdout: '' });
+  node.open = false;
+  node.dispatchEvent(new Event('toggle'));
+  openHistory(node);
+  await settleHistory();
+  expect(node.textContent).toContain('Source history unavailable.');
+  expect(node.textContent).toContain('Showing previous source history.');
+  expect(node.textContent).toContain('Добавлено: 3');
+});
+
+it('serializes history invalidations and collapses a burst into one follow-up', async () => {
+  executeShellCommand.mockReset();
+  let finishFirst!: (response: ReturnType<typeof evidenceResponse>) => void;
+  let finishSecond!: (response: ReturnType<typeof evidenceResponse>) => void;
+  executeShellCommand
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishFirst = resolve;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishSecond = resolve;
+        }),
+    );
+
+  const node = renderSourceEvidence('busy', 1);
+  document.body.append(node);
+  openHistory(node);
+  invalidateSourceEvidence('busy');
+  invalidateSourceEvidence('busy');
+  expect(executeShellCommand).toHaveBeenCalledOnce();
+
+  finishFirst(evidenceResponse('busy', []));
+  await settleHistory();
+  expect(executeShellCommand).toHaveBeenCalledTimes(2);
+  expect(node.textContent).toContain('Loading source history…');
+
+  finishSecond(evidenceResponse('busy', []));
+  await settleHistory();
+  expect(executeShellCommand).toHaveBeenCalledTimes(2);
+  expect(node.textContent).toContain('Последняя попытка: неизвестно');
 });
 
 it('searches 200 nodes locally by name, country and type while pinning the selection', () => {
@@ -96,6 +182,12 @@ it('searches 200 nodes locally by name, country and type while pinning the selec
       onUpdateSubscription: action,
     });
   const root = render();
+  const chosen = root.querySelector('[data-outbound-row="node-0"]')!;
+  expect(
+    chosen.compareDocumentPosition(
+      root.querySelector('[data-latency-section]')!,
+    ) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
   const container = document.createElement('div');
   document.body.append(container);
   container.append(root);
@@ -123,11 +215,25 @@ it('searches 200 nodes locally by name, country and type while pinning the selec
   ).toBe('trojan');
   search!.focus();
   search!.setSelectionRange(2, 3);
-  replaceSectionsPreservingSearch(container, [render()]);
+  replaceDashboardSections(container, [render()]);
   expect(document.activeElement).toBe(
     container.querySelector('input[type="search"]'),
   );
   expect((document.activeElement as HTMLInputElement).selectionStart).toBe(2);
+  const select = '[data-outbound-select="node-199"]';
+  container.querySelector<HTMLElement>(select)!.focus();
+  replaceDashboardSections(container, [render()]);
+  expect(document.activeElement).toBe(container.querySelector(select));
+  const menu = container.querySelector<HTMLDetailsElement>('.fkp-action-menu')!;
+  menu.open = true;
+  menu.querySelector('summary')!.focus();
+  replaceDashboardSections(container, [render()]);
+  expect(
+    container.querySelector<HTMLDetailsElement>('.fkp-action-menu')!.open,
+  ).toBe(true);
+  expect(document.activeElement).toBe(
+    container.querySelector('.fkp-action-menu summary'),
+  );
   container.remove();
   search!.value = '';
   search!.dispatchEvent(new Event('input'));

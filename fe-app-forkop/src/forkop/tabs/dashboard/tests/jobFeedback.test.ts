@@ -171,8 +171,10 @@ it('keeps an interrupted latency check retryable across native tabs', async () =
     });
   const store = await mount();
 
-  latencyButton().click();
+  const initialAction = latencyButton();
+  initialAction.click();
   await vi.advanceTimersByTimeAsync(0);
+  expect(latencyButton()).toBe(initialAction);
   expect(latencyButton().textContent).toContain('1/2');
   expect(document.body.textContent).toContain('24ms');
 

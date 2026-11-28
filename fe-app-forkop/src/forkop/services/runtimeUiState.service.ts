@@ -1,6 +1,7 @@
 import { ForkopShellMethods } from '../methods';
 import { Forkop } from '../types';
 import { logger } from './logger.service';
+import { store } from './store.service';
 import { applyUiStateToStore } from './uiState.service';
 
 const RUNTIME_UI_STATE_REFRESH_MIN_INTERVAL_MS = 500;
@@ -67,6 +68,15 @@ function notifyRuntimeUiStateListeners(uiState: Forkop.UiState) {
   }
 }
 
+function markRuntimeStateUnavailable() {
+  store.set({
+    runtimeUiStateFreshness: {
+      ...store.get().runtimeUiStateFreshness,
+      unavailable: true,
+    },
+  });
+}
+
 export async function refreshRuntimeUiState({
   force = false,
 }: { force?: boolean } = {}): Promise<Forkop.UiState | undefined> {
@@ -91,17 +101,27 @@ export async function refreshRuntimeUiState({
   const promise = ForkopShellMethods.getUiState()
     .then((response) => {
       if (!response.success) {
+        markRuntimeStateUnavailable();
         return undefined;
       }
 
       applyUiStateToStore(response.data);
       lastRuntimeUiState = response.data;
       runtimeStateHasRunningAction = hasRunningAction(response.data);
+      const { running, status } = response.data.service.forkop;
+      store.set({
+        runtimeUiStateFreshness: {
+          lastConfirmedAt: Date.now(),
+          lastConfirmedService: { running, status },
+          unavailable: false,
+        },
+      });
       notifyRuntimeUiStateListeners(response.data);
       return response.data;
     })
     .catch((error) => {
       logger.error('[RUNTIME_UI_STATE]', 'refresh failed', error);
+      markRuntimeStateUnavailable();
       return undefined;
     })
     .finally(() => {

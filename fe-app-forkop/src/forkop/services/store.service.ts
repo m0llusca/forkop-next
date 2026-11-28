@@ -163,6 +163,11 @@ export interface StoreType {
       forkopStatus: string;
     };
   };
+  runtimeUiStateFreshness: {
+    lastConfirmedAt: number | null;
+    lastConfirmedService: Pick<Forkop.GetStatus, 'running' | 'status'> | null;
+    unavailable: boolean;
+  };
   sectionsWidget: {
     loading: boolean;
     failed: boolean;
@@ -271,6 +276,11 @@ const initialStore: StoreType = {
       forkopEnabled: 0,
       forkopStatus: '',
     },
+  },
+  runtimeUiStateFreshness: {
+    lastConfirmedAt: null,
+    lastConfirmedService: null,
+    unavailable: false,
   },
   sectionsWidget: {
     loading: true,

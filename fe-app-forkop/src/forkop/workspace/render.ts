@@ -34,8 +34,8 @@ const groups = [
     id: 'servers',
     label: 'Серверы',
     pages: [
-      ['dashboard', 'Исходящие подключения'],
-      ['server', 'Входящие подключения'],
+      ['dashboard', 'Исходящие'],
+      ['server', 'Входящие'],
     ],
   },
   {
@@ -136,7 +136,11 @@ export function mountForkopWorkspace(root: HTMLElement): void {
     'fkp-workspace-connection',
     'Соединение ещё не проверено',
   );
-  status.append(service, connection);
+  const lastConfirmation = el('span', 'fkp-workspace-connection');
+  const confirmationTime = el('time', '');
+  const confirmationText = document.createTextNode('');
+  lastConfirmation.append(confirmationText, confirmationTime);
+  status.append(service, connection, lastConfirmation);
   top.append(status);
   const heading = el('h2', 'fkp-workspace-title');
   const description = el('p', 'fkp-workspace-description');
@@ -441,7 +445,10 @@ export function mountForkopWorkspace(root: HTMLElement): void {
       );
     }
     const overview = root.querySelector('.fkp-next-overview');
-    const sharedService = store.get().servicesInfoWidget;
+    const { servicesInfoWidget: sharedService, runtimeUiStateFreshness } =
+      store.get();
+    const { unavailable, lastConfirmedAt, lastConfirmedService } =
+      runtimeUiStateFreshness;
     const sharedText = sharedService.failed
       ? 'Состояние сервиса недоступно. Обновите данные.'
       : isServiceTransitionStatus(sharedService.data.forkopStatus)
@@ -453,23 +460,26 @@ export function mountForkopWorkspace(root: HTMLElement): void {
             : undefined;
     const overviewText =
       overview?.querySelector('.fkp-next-service')?.textContent;
-    const resolvedService =
-      (active === 'next'
-        ? overviewText || sharedText
-        : sharedText ||
-          (overviewText
-            ? `Последнее состояние: ${overviewText}`
-            : undefined)) || 'Состояние сервиса неизвестно';
+    const resolvedService = unavailable
+      ? 'Не удалось обновить состояние роутера'
+      : (active === 'next'
+          ? overviewText || sharedText
+          : sharedText ||
+            (overviewText
+              ? `Последнее состояние: ${overviewText}`
+              : undefined)) || 'Состояние сервиса неизвестно';
     setText(service, resolvedService);
-    service.dataset.state = resolvedService.includes('запущен')
-      ? 'running'
-      : resolvedService.includes('остановлен')
-        ? 'stopped'
-        : resolvedService.includes('Выполняется')
-          ? 'pending'
-          : resolvedService.includes('недоступно')
-            ? 'error'
-            : 'unknown';
+    service.dataset.state = unavailable
+      ? 'error'
+      : resolvedService.includes('запущен')
+        ? 'running'
+        : resolvedService.includes('остановлен')
+          ? 'stopped'
+          : resolvedService.includes('Выполняется')
+            ? 'pending'
+            : resolvedService.includes('недоступно')
+              ? 'error'
+              : 'unknown';
     const overviewConn = overview?.querySelector<HTMLElement>(
       '.fkp-next-connection',
     );
@@ -478,6 +488,29 @@ export function mountForkopWorkspace(root: HTMLElement): void {
       overviewConn?.textContent || 'Соединение ещё не проверено',
     );
     connection.dataset.state = overviewConn?.dataset.state || 'unknown';
+    connection.hidden = unavailable;
+    lastConfirmation.hidden =
+      !unavailable || lastConfirmedAt === null || !lastConfirmedService;
+    if (unavailable && lastConfirmedAt !== null && lastConfirmedService) {
+      const confirmedAt = new Date(lastConfirmedAt);
+      const previousService = isServiceTransitionStatus(
+        lastConfirmedService.status,
+      )
+        ? 'Выполнялось действие сервиса'
+        : lastConfirmedService.running === 1
+          ? 'Сервис работал'
+          : 'Сервис был остановлен';
+      confirmationText.data = `${previousService} · проверено в `;
+      confirmationTime.dateTime = confirmedAt.toISOString();
+      setText(
+        confirmationTime,
+        confirmedAt.toLocaleTimeString('ru-RU', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+      );
+    }
     syncFooters(root.dataset.theme || 'light', active);
   }
   function navigate(event: Event) {
@@ -504,8 +537,13 @@ export function mountForkopWorkspace(root: HTMLElement): void {
     sync();
   }
   mobileMenu.addEventListener('change', navigateMobile);
-  const unsubscribeService = store.subscribe((_next, _previous, diff) => {
-    if (diff.servicesInfoWidget) sync();
+  const unsubscribeService = store.subscribe((next, previous, diff) => {
+    if (
+      diff.servicesInfoWidget ||
+      next.runtimeUiStateFreshness.unavailable !==
+        previous.runtimeUiStateFreshness.unavailable
+    )
+      sync();
   });
   const observer = new MutationObserver((records) => {
     if (

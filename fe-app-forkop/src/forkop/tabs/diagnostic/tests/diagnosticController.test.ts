@@ -168,6 +168,103 @@ describe('diagnostic controller', () => {
     expect(boundary.nextCheck).toHaveBeenCalledOnce();
   });
 
+  it('retains completed observations across tabs and marks them stale after an actual change', async () => {
+    boundary.shell.checkDNSAvailable.mockRejectedValue(
+      new Error('transport lost'),
+    );
+    const { store } = await mount();
+    click('run');
+    await vi.waitFor(() =>
+      expect(store.get().diagnosticsRunAction.loading).toBe(false),
+    );
+    const completed = () =>
+      document.querySelector('[data-diagnostic-snapshot]');
+    const result = completed()?.textContent;
+    expect(result).toContain('Diagnostics completed at');
+
+    const selectTab = (tab: 'diagnostic' | 'dashboard') =>
+      store.set({ tabService: { ...store.get().tabService, current: tab } });
+    selectTab('dashboard');
+    selectTab('diagnostic');
+    await vi.waitFor(() => expect(completed()?.textContent).toBe(result));
+    expect(
+      store.get().diagnosticsChecks.find((item) => item.code === 'DNS')?.state,
+    ).toBe('error');
+
+    selectTab('dashboard');
+    window.dispatchEvent(new Event('forkop:configuration-changed'));
+    selectTab('diagnostic');
+    await vi.waitFor(() =>
+      expect(completed()?.textContent).toContain('Run diagnostics again'),
+    );
+    expect(completed()?.textContent).toContain(result!);
+    expect(
+      store.get().diagnosticsChecks.find((item) => item.code === 'DNS')?.state,
+    ).toBe('error');
+  });
+
+  it('does not launch a second diagnostic run when returning while the first is active', async () => {
+    let failRequest!: (error: Error) => void;
+    boundary.shell.checkDNSAvailable.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        failRequest = reject;
+      }),
+    );
+    const { store } = await mount();
+    click('run');
+    await vi.waitFor(() =>
+      expect(boundary.shell.checkDNSAvailable).toHaveBeenCalledTimes(1),
+    );
+    store.set({
+      tabService: { ...store.get().tabService, current: 'dashboard' },
+    });
+    store.set({
+      tabService: { ...store.get().tabService, current: 'diagnostic' },
+    });
+    await vi.waitFor(() =>
+      expect(store.get().diagnosticsRunAction.loading).toBe(true),
+    );
+    await Promise.resolve();
+    expect(boundary.shell.checkDNSAvailable).toHaveBeenCalledTimes(1);
+    failRequest(new Error('transport lost'));
+    await vi.waitFor(() =>
+      expect(store.get().diagnosticsRunAction.loading).toBe(false),
+    );
+    expect(boundary.nextCheck).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks observations stale after a successful reload while the tab is hidden', async () => {
+    boundary.shell.checkDNSAvailable.mockRejectedValue(
+      new Error('transport lost'),
+    );
+    const { store, refreshRuntimeUiState } = await mount();
+    click('run');
+    const marker = () => document.querySelector('[data-diagnostic-snapshot]');
+    await vi.waitFor(() =>
+      expect(marker()?.textContent).toContain('Diagnostics completed at'),
+    );
+
+    store.set({
+      tabService: { ...store.get().tabService, current: 'dashboard' },
+    });
+    boundary.shell.getUiState.mockResolvedValue({
+      success: true,
+      data: uiState([serviceAction('reload', false)]),
+    });
+    await refreshRuntimeUiState({ force: true });
+    store.set({
+      tabService: { ...store.get().tabService, current: 'diagnostic' },
+    });
+
+    await vi.waitFor(() =>
+      expect(marker()?.textContent).toContain('Run diagnostics again'),
+    );
+    click('run');
+    await vi.waitFor(() =>
+      expect(marker()?.textContent).not.toContain('Run diagnostics again'),
+    );
+  });
+
   it('leaves an unobserved background job unacknowledged until a confirmed terminal update', async () => {
     const { refreshRuntimeUiState } = await mount();
     boundary.shell.waitServiceActionJob.mockResolvedValue({

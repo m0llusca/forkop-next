@@ -51,6 +51,7 @@ describe('monitoring controller transport', () => {
     mocks.disconnect.mockReset();
     vi.stubGlobal('window', {
       location: { hostname: 'router.example', protocol: 'http:' },
+      getSelection: () => nativeDocument.getSelection(),
     });
     vi.stubGlobal('document', {
       getElementById: () => null,
@@ -60,6 +61,7 @@ describe('monitoring controller transport', () => {
     });
   });
   afterEach(() => {
+    nativeDocument.getSelection()?.removeAllRanges();
     nativeDocument.body.replaceChildren();
     vi.clearAllTimers();
     vi.useRealTimers();
@@ -95,8 +97,17 @@ describe('monitoring controller transport', () => {
     container.id = 'monitoring-connections';
     const freshness = nativeDocument.createElement('p');
     freshness.id = 'monitoring-freshness';
-    nativeDocument.body.append(freshness, container);
-    return { container, freshness };
+    const pause = nativeDocument.createElement('button');
+    pause.id = 'monitoring-pause-toggle';
+    const closed = nativeDocument.createElement('button');
+    closed.id = 'monitoring-tab-closed';
+    const search = nativeDocument.createElement('input');
+    search.id = 'monitoring-search';
+    const panel = nativeDocument.createElement('div');
+    panel.id = 'monitoring-status';
+    panel.append(pause, closed, search, freshness, container);
+    nativeDocument.body.append(panel);
+    return { container, freshness, pause, closed, search };
   }
 
   const snapshot = (id: string, host: string) => ({
@@ -190,6 +201,116 @@ describe('monitoring controller transport', () => {
     await vi.advanceTimersByTimeAsync(1500);
     expect(container.textContent).toContain('live-again.example');
     expect(freshness.hidden).toBe(true);
+  });
+
+  it('retains rows and focus across live frames, updating only a changed counter', async () => {
+    const { container } = mountPanel();
+    await mount({ enable_yacd: '1', yacd_secret_key: 'token' });
+    const [, onMessage] = mocks.subscribe.mock.calls[0];
+    const connections = Array.from(
+      { length: 200 },
+      (_, index) =>
+        snapshot(String(index), `host-${index}.example`).data.connections[0],
+    );
+    onMessage(JSON.stringify({ connections }));
+    const table = container.querySelector('table');
+    const rows = Array.from(
+      container.querySelectorAll<HTMLTableRowElement>('tbody tr'),
+    );
+    expect(rows).toHaveLength(200);
+    const host = rows[0].cells[0].firstElementChild;
+    const download = rows[0].cells[4].firstElementChild;
+    const oldDownload = download?.textContent;
+    const close = rows[0].querySelector('button')!;
+    close.focus();
+
+    for (let frame = 0; frame < 10; frame++) {
+      await vi.advanceTimersByTimeAsync(500);
+      onMessage(JSON.stringify({ connections }));
+    }
+    const firstId = close.value;
+    onMessage(
+      JSON.stringify({
+        connections: connections.map((connection) =>
+          connection.id === firstId
+            ? { ...connection, download: 2048 }
+            : connection,
+        ),
+      }),
+    );
+
+    expect(container.querySelector('table') === table).toBe(true);
+    const currentRows = Array.from(container.querySelectorAll('tbody tr'));
+    expect(currentRows.length).toBe(rows.length);
+    expect(currentRows.every((row, index) => row === rows[index])).toBe(true);
+    expect(rows[0].cells[0].firstElementChild).toBe(host);
+    expect(rows[0].cells[4].firstElementChild).toBe(download);
+    expect(download?.textContent).not.toBe(oldDownload);
+    expect(nativeDocument.activeElement).toBe(close);
+  });
+
+  it('refreshes only active ages at one second and freezes paused and closed ages', async () => {
+    vi.setSystemTime(new Date('2026-10-23T00:00:00Z'));
+    const { container, pause, closed } = mountPanel();
+    await mount({ enable_yacd: '1', yacd_secret_key: 'token' });
+    const [, onMessage] = mocks.subscribe.mock.calls[0];
+    onMessage(JSON.stringify(snapshot('active', 'active.example').data));
+    const row = container.querySelector('tbody tr') as HTMLTableRowElement;
+    const age = row.cells[3].firstElementChild;
+    expect(age?.textContent).toBe('0:00');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(age?.textContent).toBe('0:00');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(age?.textContent).toBe('0:01');
+    expect(container.querySelector('tbody tr')).toBe(row);
+
+    pause.click();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(age?.textContent).toBe('0:01');
+    pause.click();
+    onMessage(JSON.stringify({ connections: [] }));
+    closed.click();
+    const closedAge = container.querySelector('tbody tr')?.children[3];
+    expect(closedAge?.textContent).toBe('0:02');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(container.querySelector('tbody tr')?.children[3]).toBe(closedAge);
+    expect(closedAge?.textContent).toBe('0:02');
+  });
+
+  it('preserves the age filter as an active duration enters and leaves it', async () => {
+    vi.setSystemTime(new Date('2026-10-23T00:00:00Z'));
+    const { container, search } = mountPanel();
+    await mount({ enable_yacd: '1', yacd_secret_key: 'token' });
+    const [, onMessage] = mocks.subscribe.mock.calls[0];
+    onMessage(JSON.stringify(snapshot('active', 'active.example').data));
+    search.value = '0:01';
+    search.dispatchEvent(new Event('input'));
+    expect(container.textContent).not.toContain('active.example');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(container.textContent).toContain('active.example');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(container.textContent).not.toContain('active.example');
+  });
+
+  it('preserves selected text through a live frame and then updates the same cell', async () => {
+    const { container } = mountPanel();
+    await mount({ enable_yacd: '1', yacd_secret_key: 'token' });
+    const [, onMessage] = mocks.subscribe.mock.calls[0];
+    onMessage(JSON.stringify(snapshot('active', 'selected.example').data));
+    const cell = container.querySelector('tbody td span')!;
+    const selection = nativeDocument.getSelection()!;
+    const range = nativeDocument.createRange();
+    range.selectNodeContents(cell);
+    selection.addRange(range);
+    onMessage(JSON.stringify(snapshot('active', 'updated.example').data));
+    expect(selection.toString()).toContain('selected.example');
+    expect(cell.textContent).toContain('selected.example');
+
+    selection.removeAllRanges();
+    nativeDocument.dispatchEvent(new Event('selectionchange'));
+    expect(container.querySelector('tbody td span')).toBe(cell);
+    expect(cell.textContent).toContain('updated.example');
+    expect(cell.getAttribute('data-copy-value')).toContain('updated.example');
   });
 
   it('falls back to rpcd if settings cannot be loaded', async () => {

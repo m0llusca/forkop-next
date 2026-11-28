@@ -115,6 +115,47 @@ describe('refreshRuntimeUiState', () => {
     ]);
   });
 
+  it('marks cached evidence unavailable until another read confirms the state', async () => {
+    const confirmed = createUiState();
+    const recovered = createUiState('stopped but enabled', 0);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    try {
+      mocks.executeShellCommand
+        .mockResolvedValueOnce({ stdout: JSON.stringify(confirmed), code: 0 })
+        .mockResolvedValueOnce({ stdout: '', code: 1 })
+        .mockRejectedValueOnce(new Error('unreachable'))
+        .mockResolvedValueOnce({ stdout: JSON.stringify(recovered), code: 0 });
+
+      await refreshRuntimeUiState({ force: true });
+      expect(store.get().runtimeUiStateFreshness).toEqual({
+        lastConfirmedAt: 10_000,
+        lastConfirmedService: { running: 1, status: 'running & enabled' },
+        unavailable: false,
+      });
+
+      now.mockReturnValue(20_000);
+      await refreshRuntimeUiState({ force: true });
+      await refreshRuntimeUiState({ force: true });
+      expect(getCachedRuntimeUiState()).toEqual(confirmed);
+      expect(store.get().runtimeUiStateFreshness).toEqual({
+        lastConfirmedAt: 10_000,
+        lastConfirmedService: { running: 1, status: 'running & enabled' },
+        unavailable: true,
+      });
+
+      now.mockReturnValue(30_000);
+      await refreshRuntimeUiState({ force: true });
+      expect(getCachedRuntimeUiState()).toEqual(recovered);
+      expect(store.get().runtimeUiStateFreshness).toEqual({
+        lastConfirmedAt: 30_000,
+        lastConfirmedService: { running: 0, status: 'stopped but enabled' },
+        unavailable: false,
+      });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('notifies subscribers after applying fresh state', async () => {
     const uiState = createUiState('stopped but enabled', 0);
     const listener = vi.fn();

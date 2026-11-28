@@ -3,6 +3,7 @@ const mocks = vi.hoisted(() => ({
   config: vi.fn(),
   connections: vi.fn(),
   subscribe: vi.fn(),
+  unsubscribe: vi.fn(),
   clock: 1000,
 }));
 vi.mock('../../../../helpers', async () => ({
@@ -38,7 +39,11 @@ describe('dashboard private-controller telemetry', () => {
     vi.doMock('../../../services', async () => ({
       store: (await import('../../../services/store.service')).store,
       logger: { debug: vi.fn(), error: vi.fn(), warn: vi.fn() },
-      socket: { subscribe: mocks.subscribe, resetAll: vi.fn() },
+      socket: {
+        subscribe: mocks.subscribe,
+        unsubscribe: mocks.unsubscribe,
+        resetAll: vi.fn(),
+      },
     }));
 
     vi.useFakeTimers();
@@ -47,6 +52,7 @@ describe('dashboard private-controller telemetry', () => {
     mocks.config.mockReset().mockResolvedValue([]);
     mocks.connections.mockReset().mockResolvedValue(snapshot(1000, 2000));
     mocks.subscribe.mockReset();
+    mocks.unsubscribe.mockReset();
     vi.stubGlobal('window', {
       location: { hostname: 'router.example', protocol: 'http:' },
       addEventListener: vi.fn(),
@@ -141,6 +147,51 @@ describe('dashboard private-controller telemetry', () => {
     mocks.subscribe.mock.calls[1][1](JSON.stringify(snapshot(1000, 2000).data));
     expect(store.get().bandwidthWidget.data).toEqual({ up: 12, down: 34 });
     expect(store.get().systemInfoWidget.data.connections).toBe(2);
+  });
+
+  it('switches to one RPC poll when a telemetry stream does not provide valid snapshots', async () => {
+    const store = await mount({ enable_yacd: '1', yacd_secret_key: 'token' });
+    const traffic = mocks.subscribe.mock.calls[0];
+    const connections = mocks.subscribe.mock.calls[1];
+    await vi.advanceTimersByTimeAsync(4500);
+    traffic[1](JSON.stringify({ up: 1, down: 2 }));
+    connections[1](JSON.stringify({ downloadTotal: 40, uploadTotal: 50 }));
+    expect(mocks.connections).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(mocks.unsubscribe).toHaveBeenCalledWith(...traffic);
+    expect(mocks.unsubscribe).toHaveBeenCalledWith(...connections);
+    expect(mocks.connections).toHaveBeenCalledTimes(1);
+    traffic[1](JSON.stringify({ up: 777, down: 777 }));
+    expect(store.get().bandwidthWidget.data).toEqual({ up: 0, down: 0 });
+  });
+
+  it('accepts an explicit empty connections snapshot without switching transport', async () => {
+    const store = await mount({ enable_yacd: '1', yacd_secret_key: 'token' });
+    await vi.advanceTimersByTimeAsync(4500);
+    mocks.subscribe.mock.calls[0][1](JSON.stringify({ up: 1, down: 2 }));
+    mocks.subscribe.mock.calls[1][1](
+      JSON.stringify({
+        downloadTotal: 10,
+        uploadTotal: 20,
+        connections: null,
+        memory: 64,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mocks.connections).not.toHaveBeenCalled();
+    expect(store.get().systemInfoWidget.data).toEqual({
+      connections: 0,
+      memory: 64,
+    });
+  });
+
+  it('switches to RPC immediately on a direct telemetry transport error', async () => {
+    await mount({ enable_yacd: '1', yacd_secret_key: 'token' });
+    mocks.subscribe.mock.calls[0][2]('socket unavailable');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.unsubscribe).toHaveBeenCalledTimes(2);
+    expect(mocks.connections).toHaveBeenCalledTimes(1);
   });
 
   it('uses RPC from HTTPS even when remote access is enabled', async () => {

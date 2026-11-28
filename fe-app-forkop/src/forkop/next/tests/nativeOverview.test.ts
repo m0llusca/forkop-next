@@ -13,6 +13,12 @@ function nativeAdapters(
   const field = { cfgvalue: () => undefined };
   const main = {
     ForkopShellMethods: shell,
+    store: {
+      get: () => ({
+        runtimeUiStateFreshness: { lastConfirmedAt: null, unavailable: false },
+      }),
+      subscribe: () => () => {},
+    },
     ...runtime,
     renderNextPanel: (_r: unknown, _l: unknown, a: OverviewAdapters) => {
       adapters = a;
@@ -31,6 +37,62 @@ function nativeAdapters(
   field.cfgvalue();
   return adapters;
 }
+
+it('the native adapter publishes shared availability changes without a new runtime snapshot', () => {
+  type Freshness = { lastConfirmedAt: number | null; unavailable: boolean };
+  type State = { runtimeUiStateFreshness: Freshness };
+  let current: State = {
+    runtimeUiStateFreshness: { lastConfirmedAt: 1000, unavailable: false },
+  };
+  let listener!: (next: State, prev: State, diff: Partial<State>) => void;
+  const releaseFreshness = vi.fn();
+  const releaseRuntime = vi.fn();
+  const adapters = nativeAdapters(
+    {},
+    {
+      store: {
+        get: () => current,
+        subscribe: (callback: typeof listener) => {
+          listener = callback;
+          return releaseFreshness;
+        },
+      },
+      subscribeRuntimeUiState: (callback: (state: unknown) => void) => {
+        callback({ service: { forkop: { running: 1 } } });
+        return releaseRuntime;
+      },
+    },
+  );
+  const report = vi.fn();
+  const unsubscribe = adapters.subscribeRuntime!(report);
+  expect(report).toHaveBeenLastCalledWith(
+    { running: true, pending: false, unavailable: false },
+    { cached: true },
+  );
+
+  const change = (unavailable: boolean) => {
+    const previous = current;
+    current = {
+      runtimeUiStateFreshness: { lastConfirmedAt: 1000, unavailable },
+    };
+    listener(current, previous, current);
+  };
+  change(true);
+  expect(report).toHaveBeenLastCalledWith({
+    running: true,
+    pending: false,
+    unavailable: true,
+  });
+  change(false);
+  expect(report).toHaveBeenLastCalledWith({
+    running: true,
+    pending: false,
+    unavailable: false,
+  });
+  unsubscribe();
+  expect(releaseFreshness).toHaveBeenCalledOnce();
+  expect(releaseRuntime).toHaveBeenCalledOnce();
+});
 it('starts and follows the actual native job and preserves terminal service errors', async () => {
   const serviceActionStart = vi.fn(async () => ({
     success: true,

@@ -9,6 +9,7 @@ vi.mock('../../../helpers', () => ({
 }));
 
 import { store } from '../../services/store.service';
+import { refreshRuntimeUiState } from '../../services/runtimeUiState.service';
 import { fetchServicesInfo } from '../fetchServicesInfo';
 
 describe('fetchServicesInfo', () => {
@@ -117,5 +118,42 @@ describe('fetchServicesInfo', () => {
       forkopEnabled: 1,
       forkopStatus: 'running & enabled',
     });
+  });
+
+  it('does not overwrite a recovered shared snapshot with a late split response', async () => {
+    const running = { running: 1, enabled: 1, status: 'running' };
+    const stopped = { running: 0, enabled: 1, status: 'stopped' };
+    const recovered = {
+      service: { forkop: running, sing_box: running },
+      capabilities: {
+        sing_box_extended: 1,
+        sing_box_tiny: 0,
+        sing_box_compressed: 0,
+        sing_box_tailscale: 1,
+        zapret_installed: 0,
+        zapret2_installed: 0,
+        byedpi_installed: 0,
+        server_inbounds_enabled_count: 0,
+      },
+      actions: { service: [], latency: [], component: [], subscription: [] },
+    };
+    let completeSplit!: (value: { stdout: string; code: number }) => void;
+    const split = new Promise((resolve) => {
+      completeSplit = resolve;
+    });
+    mocks.executeShellCommand
+      .mockResolvedValueOnce({ stdout: '', code: 1 })
+      .mockReturnValueOnce(split)
+      .mockResolvedValueOnce({ stdout: JSON.stringify(stopped), code: 0 })
+      .mockResolvedValueOnce({ stdout: JSON.stringify(recovered), code: 0 });
+
+    const pending = fetchServicesInfo();
+    await vi.waitFor(() =>
+      expect(mocks.executeShellCommand).toHaveBeenCalledTimes(3),
+    );
+    await refreshRuntimeUiState({ force: true });
+    completeSplit({ stdout: JSON.stringify(stopped), code: 0 });
+    await expect(pending).resolves.toEqual(recovered);
+    expect(store.get().servicesInfoWidget.data.forkopRunning).toBe(1);
   });
 });

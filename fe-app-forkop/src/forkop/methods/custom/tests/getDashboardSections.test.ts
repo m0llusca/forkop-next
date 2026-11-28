@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   getConfigSections: vi.fn(),
   getClashApiProxies: vi.fn(),
   fsRead: vi.fn(),
+  executeShellCommand: vi.fn(),
 }));
 
 vi.mock('../getConfigSections', () => ({
@@ -14,6 +15,10 @@ vi.mock('../../shell', () => ({
   ForkopShellMethods: {
     getClashApiProxies: mocks.getClashApiProxies,
   },
+}));
+
+vi.mock('../../../../helpers/executeShellCommand', () => ({
+  executeShellCommand: mocks.executeShellCommand,
 }));
 
 vi.mock('../../../../helpers', async () => ({
@@ -137,6 +142,7 @@ describe('getDashboardSections', () => {
     mocks.getConfigSections.mockReset();
     mocks.getClashApiProxies.mockReset();
     mocks.fsRead.mockReset();
+    mocks.executeShellCommand.mockReset().mockResolvedValue({ stdout: '' });
     mocks.fsRead.mockRejectedValue(new Error('cache miss'));
     vi.stubGlobal('fs', { read: mocks.fsRead });
     vi.stubGlobal('window', undefined);
@@ -146,6 +152,21 @@ describe('getDashboardSections', () => {
       success: true,
       data: { proxies: clashProxies },
     });
+  });
+
+  it('returns subscription cards without starting the optional import-history command', async () => {
+    mocks.getConfigSections.mockResolvedValue([
+      proxySection({
+        subscription_urls: ['https://source.example/subscription'],
+      }),
+    ]);
+
+    const result = await getDashboardSections();
+    expect(result.data[0].subscriptionSourceCount).toBe(1);
+    expect(result.data[0].outbounds.some((outbound) => outbound.selected)).toBe(
+      true,
+    );
+    expect(mocks.executeShellCommand).not.toHaveBeenCalled();
   });
 
   it('shows the full selector group by default', async () => {
