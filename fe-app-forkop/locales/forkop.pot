@@ -3866,3 +3866,75 @@ msgstr ""
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:8666
 msgid "Состав URLTest и Priority"
 msgstr ""
+
+msgid "Starting…"
+msgstr ""
+
+msgid "Checking status…"
+msgstr ""
+
+msgid "Status unavailable"
+msgstr ""
+
+msgid "Start could not be confirmed"
+msgstr ""
+
+msgid "Result is no longer available"
+msgstr ""
+
+msgid "Failed"
+msgstr ""
+
+msgid "Completed with failures"
+msgstr ""
+
+msgid "Completed"
+msgstr ""
+
+msgid "Queued"
+msgstr ""
+
+msgid "Waiting for another operation…"
+msgstr ""
+
+msgid "Downloading sources…"
+msgstr ""
+
+msgid "Preparing configuration…"
+msgstr ""
+
+msgid "Activating connections…"
+msgstr ""
+
+msgid "In progress…"
+msgstr ""
+
+msgid "Latency"
+msgstr ""
+
+msgid "Subscriptions"
+msgstr ""
+
+msgid "Check status"
+msgstr ""
+
+msgid "Connection data could not be refreshed. Showing previous values."
+msgstr ""
+
+msgid "Refresh connections"
+msgstr ""
+
+msgid "No outgoing connections to display."
+msgstr ""
+
+msgid "Showing the last connection snapshot"
+msgstr ""
+
+msgid "Could not confirm service action status"
+msgstr ""
+
+msgid "Component information is unavailable"
+msgstr ""
+
+msgid "Retry loading components"
+msgstr ""
