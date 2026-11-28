@@ -121,6 +121,7 @@ let subscription_deferred_sections = "";
 let nft_populate_enabled = NFT_POPULATE_ENABLED_DEFAULT;
 let rule_condition_cache_enabled = 0;
 let startup_config_fingerprint = "";
+let reload_rejection_preserved_runtime = false;
 
 function shell_quote(value) {
     return "'" + replace(as_string(value), /'/g, "'\\''") + "'";
@@ -1185,8 +1186,10 @@ function reload(reason) {
     log_message("Reloading Forkop", "info");
 
     status = validate_start_config();
-    if (status != 0)
+    if (status != 0) {
+        reload_rejection_preserved_runtime = status == 1;
         return status;
+    }
 
     status = module_status(SUBSCRIPTION_CACHE_UC, [ "ensure-runtime-dirs" ]);
     if (status != 0)
@@ -1391,8 +1394,16 @@ function reload_tracked(reason) {
         let result;
         try { result = json(module_output(next_module, [ "dispatch", "native_apply", "{}" ])); }
         catch (e) { result = null; }
-        if (type(result) != "object" || result.success !== true)
+        if (type(result) != "object" || result.success !== true) {
+            if (type(result) == "object" && result.success === false) {
+                let rollback = object_or_empty(result.data);
+                reload_rejection_preserved_runtime =
+                    index([ "busy", "no_checkpoint", "invalid_config", "conflict" ], result.error) >= 0 ||
+                    (result.error == "activation_failed" && rollback.restored === true &&
+                     rollback.service_restored === true && rollback.recovery_pending === false);
+            }
             return 1;
+        }
         if (!object_or_empty(result.data).unchanged)
             return 0;
     }
@@ -1505,6 +1516,29 @@ function disable_service() {
     return command_status_from_args([ SERVICE_INIT, "disable" ]);
 }
 
+function acknowledge_reload_rejection(status) {
+    let path = getenv("FORKOP_RELOAD_RESULT_FILE");
+    if (!reload_rejection_preserved_runtime || status == 0 || !path)
+        return;
+
+    // A known preflight rejection or completed rollback may preserve DNS
+    // only if the existing runtime is active.
+    if (!module_success(STATE_UC, [ "forkop-running", RT_TABLE_NAME, NFT_TABLE_NAME, NFT_FAKEIP_MARK ]))
+        return;
+
+    let directory = fs.lstat(fs.dirname(path));
+    let owner = fs.stat("/proc/self");
+    if (!directory || !owner || directory.type != "directory" ||
+        directory.uid != owner.uid || (directory.mode & 511) != 448)
+        return;
+
+    let file = fs.open(path, "wex", 384);
+    if (file) {
+        file.write(as_string(status));
+        file.close();
+    }
+}
+
 let mode = ARGV[0] || "";
 let status = 1;
 
@@ -1548,4 +1582,6 @@ else {
 }
 
 release_start_subscription_update_lock();
+if (mode == "reload")
+    acknowledge_reload_rejection(status);
 exit(status);

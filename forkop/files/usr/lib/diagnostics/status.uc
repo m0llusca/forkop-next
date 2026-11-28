@@ -2,6 +2,7 @@
 
 let fs = require("fs");
 let core_ip = require("core.ip");
+let core_url = require("core.url");
 
 function as_string(value) {
     return value == null ? "" : "" + value;
@@ -391,10 +392,15 @@ function forkop_config_masked_line(line) {
     line = mask_after_token_space(line, "option source_ip_cidr");
     line = mask_after_token_space(line, "list source_ip_cidr");
     line = mask_after_token_space(line, "list fully_routed_ips");
+    line = mask_after_token_space(line, "option domain_ip_lists");
     line = mask_after_token_space(line, "list domain_ip_lists");
+    line = mask_after_token_space(line, "option remote_domain_lists");
     line = mask_after_token_space(line, "list remote_domain_lists");
+    line = mask_after_token_space(line, "option remote_subnet_lists");
     line = mask_after_token_space(line, "list remote_subnet_lists");
+    line = mask_after_token_space(line, "option rule_set");
     line = mask_after_token_space(line, "list rule_set");
+    line = mask_after_token_space(line, "option rule_set_with_subnets");
     line = mask_after_token_space(line, "list rule_set_with_subnets");
     line = mask_after_token(line, "list server_users");
     line = mask_after_token_space(line, "option dns_server");
@@ -1310,19 +1316,30 @@ function first_field(value, separator) {
 
 function mask_dns_server(value) {
     value = as_string(value);
-    if (str_endswith(value, ".dns.nextdns.io")) {
-        let nextdns_id = first_field(value, ".");
-        print_line(repeat_char("*", length(nextdns_id)) + ".dns.nextdns.io");
+    let scheme = match(value, /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//);
+    let address = scheme == null ? value : substr(value, length(scheme[0]));
+    let authority = match(address, /^[^\/?#]*/)[0];
+    let host = core_url.host(authority);
+    let is_nextdns_profile = str_endswith(lc(host), ".dns.nextdns.io");
+    let has_private_parts = authority != address || index(authority, "@") >= 0;
+
+    if (!is_nextdns_profile && !has_private_parts) {
+        print_line(value);
         return;
     }
 
-    if (str_startswith(value, "dns.nextdns.io/")) {
-        let path = substr(value, length("dns.nextdns.io/"));
-        print_line("dns.nextdns.io/" + repeat_char("*", length(path)));
+    if (host == "") {
+        print_line("MASKED");
         return;
     }
 
-    print_line(value);
+    if (is_nextdns_profile)
+        host = repeat_char("*", length(first_field(host, "."))) + ".dns.nextdns.io";
+    if (core_ip.valid_ipv6(host))
+        host = "[" + host + "]";
+    let port = core_url.port(authority);
+    let endpoint = match(port, /^[0-9]+$/) == null ? host : host + ":" + port;
+    print_line(endpoint + (has_private_parts ? "/MASKED" : ""));
 }
 
 function render_global_inbounds_check() {
@@ -1762,6 +1779,7 @@ let masked_sing_box_keys = {
     ech_key: true,
     plugin_opts: true,
     headers: true,
+    url: true,
     path: true,
     service_name: true
 };

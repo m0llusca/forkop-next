@@ -1948,6 +1948,21 @@ function service_proxy_address(settings, purpose) {
         SB_SERVICE_MIXED_INBOUND_ADDRESS + ":" + service_proxy_port_for_purpose(purpose) : "";
 }
 
+function remote_list_endpoint(reference) {
+    let url_parts = require("core.url");
+    let scheme = url_parts.scheme(reference);
+    let host = url_parts.host(reference);
+    let port = url_parts.port(reference);
+    if ((scheme != "http" && scheme != "https") ||
+        match(host, /^[A-Za-z0-9._:-]+$/) == null ||
+        (port != "" && match(port, /^[0-9]+$/) == null))
+        return "[unknown remote endpoint]";
+
+    if (index(host, ":") >= 0)
+        host = "[" + host + "]";
+    return scheme + "://" + host + (port != "" ? ":" + port : "");
+}
+
 function download_to_file(url, filepath, proxy_address) {
     let use_proxy = as_string(proxy_address) != "";
     let args = [
@@ -1967,7 +1982,7 @@ function download_to_file(url, filepath, proxy_address) {
         if (match(status, /^2[0-9]{2}$/) != null)
             return true;
 
-        log_message("Attempt " + attempt + "/3 to download " + as_string(url) + " failed", "warn");
+        log_message("Attempt " + attempt + "/3 to download " + remote_list_endpoint(url) + " failed", "warn");
         if (!write_file(filepath, ""))
             return false;
         if (attempt < 3)
@@ -2123,7 +2138,7 @@ function import_domain_ip_list_reference_into_rulesets(reference, section, setti
         ok = import_domain_ip_list_file_into_rulesets(tmpfile, section);
     }
     else {
-        log_message("Failed to download remote domain/IP list " + reference + "; skipping it until the next successful update", "error");
+        log_message("Failed to download remote domain/IP list " + remote_list_endpoint(reference) + "; skipping it until the next successful update", "error");
         ok = false;
     }
 
@@ -2243,7 +2258,7 @@ function import_custom_ruleset_subnets_from_remote(url, format, section, label, 
     }
 
     if (!download_to_file(url, remote_tmpfile, service_proxy_address(settings, "lists")) || !file_nonempty(remote_tmpfile)) {
-        log_message("Failed to download remote rule set " + as_string(url) + "; skipping it until the next successful update", "error");
+        log_message("Failed to download remote rule set " + remote_list_endpoint(url) + "; skipping it until the next successful update", "error");
         remove_files([ remote_tmpfile, json_tmpfile ]);
         return false;
     }
@@ -2251,12 +2266,12 @@ function import_custom_ruleset_subnets_from_remote(url, format, section, label, 
     let ok = true;
     if (as_string(format) == "binary") {
         if (!command_success_from_args([ "sing-box", "rule-set", "decompile", remote_tmpfile, "-o", json_tmpfile ])) {
-            log_message("Failed to decompile rule set " + as_string(url), "error");
+            log_message("Failed to decompile rule set " + remote_list_endpoint(url), "error");
             ok = false;
         }
     }
     else if (!copy_file(remote_tmpfile, json_tmpfile)) {
-        log_message("Failed to copy downloaded source rule set " + as_string(url), "error");
+        log_message("Failed to copy downloaded source rule set " + remote_list_endpoint(url), "error");
         ok = false;
     }
 
@@ -2282,7 +2297,8 @@ function import_rule_sets_with_subnets_from_rule(section, settings) {
 
     for (let reference in references) {
         reference = as_string(reference);
-        log_message("Importing subnets from rule set reference for '" + section_name(section) + "': " + reference, "info");
+        let label = substr(reference, 0, 1) == "/" ? reference : remote_list_endpoint(reference);
+        log_message("Importing subnets from rule set reference for '" + section_name(section) + "': " + label, "info");
 
         let extension = singbox_rulesets_module().file_extension(reference);
         if (match(reference, /^\/.*\.srs$/) != null) {
@@ -2295,11 +2311,11 @@ function import_rule_sets_with_subnets_from_rule(section, settings) {
         }
         else if (match(reference, /^https?:\/\//) != null) {
             let format = extension == "json" ? "source" : (extension == "srs" ? "binary" : singbox_rulesets_module().remote_format(reference));
-            if (!import_custom_ruleset_subnets_from_remote(reference, format, section, "Rule set " + reference, settings))
+            if (!import_custom_ruleset_subnets_from_remote(reference, format, section, "Rule set " + label, settings))
                 ok = false;
         }
         else {
-            log_message("Unsupported rule set reference for subnet import: " + reference, "error");
+            log_message("Unsupported rule set reference for subnet import: " + label, "error");
             ok = false;
         }
     }
@@ -2313,7 +2329,7 @@ function import_domains_from_remote_plain_file(url, section, settings) {
         return false;
 
     if (!download_to_file(url, tmpfile, service_proxy_address(settings, "lists")) || !file_nonempty(tmpfile)) {
-        log_message("Failed to download remote domain list " + as_string(url) + "; skipping it until the next successful update", "error");
+        log_message("Failed to download remote domain list " + remote_list_endpoint(url) + "; skipping it until the next successful update", "error");
         remove_file(tmpfile);
         return false;
     }
@@ -2337,9 +2353,8 @@ function import_domains_from_remote_domain_lists(section, settings) {
     log_message("Importing domains from remote domain lists for '" + section_name(section) + "' section", "info");
     let ok = true;
     for (let url in references) {
-        log_message("Importing domains from URL: " + as_string(url), "info");
+        log_message("Importing domains from URL: " + remote_list_endpoint(url), "info");
         let extension = singbox_rulesets_module().file_extension(url);
-        log_message("Detected file extension: '" + extension + "'", "debug");
         if (extension == "json" || extension == "srs") {
             log_message("No update needed - sing-box manages updates automatically.", "info");
             continue;
@@ -2352,24 +2367,26 @@ function import_domains_from_remote_domain_lists(section, settings) {
 }
 
 function import_subnets_from_remote_json_file(url, section, settings) {
+    let endpoint = remote_list_endpoint(url);
     let json_tmpfile = temp_path();
     if (json_tmpfile == "")
         return false;
 
     if (!download_to_file(url, json_tmpfile, service_proxy_address(settings, "lists")) || !file_nonempty(json_tmpfile)) {
-        log_message("Failed to download remote JSON subnet list " + as_string(url) + "; skipping it until the next successful update", "error");
+        log_message("Failed to download remote JSON subnet list " + endpoint + "; skipping it until the next successful update", "error");
         remove_file(json_tmpfile);
         return false;
     }
 
-    let ok = add_json_ruleset_subnets_to_nft_for_section(section, json_tmpfile, "Remote JSON rule set " + as_string(url));
+    let ok = add_json_ruleset_subnets_to_nft_for_section(section, json_tmpfile, "Remote JSON rule set " + endpoint);
     if (!ok)
-        log_message("Failed to add subnets from remote JSON list " + as_string(url) + " to nftables", "error");
+        log_message("Failed to add subnets from remote JSON list " + endpoint + " to nftables", "error");
     remove_file(json_tmpfile);
     return ok;
 }
 
 function import_subnets_from_remote_srs_file(url, section, settings) {
+    let endpoint = remote_list_endpoint(url);
     let binary_tmpfile = temp_path();
     let json_tmpfile = temp_path();
     if (binary_tmpfile == "" || json_tmpfile == "") {
@@ -2378,7 +2395,7 @@ function import_subnets_from_remote_srs_file(url, section, settings) {
     }
 
     if (!download_to_file(url, binary_tmpfile, service_proxy_address(settings, "lists")) || !file_nonempty(binary_tmpfile)) {
-        log_message("Failed to download remote SRS subnet list " + as_string(url) + "; skipping it until the next successful update", "error");
+        log_message("Failed to download remote SRS subnet list " + endpoint + "; skipping it until the next successful update", "error");
         remove_files([ binary_tmpfile, json_tmpfile ]);
         return false;
     }
@@ -2386,8 +2403,8 @@ function import_subnets_from_remote_srs_file(url, section, settings) {
     let ok = command_success_from_args([ "sing-box", "rule-set", "decompile", binary_tmpfile, "-o", json_tmpfile ]);
     if (!ok)
         log_message("Failed to decompile binary rule set file", "error");
-    if (ok && !add_json_ruleset_subnets_to_nft_for_section(section, json_tmpfile, "Remote SRS rule set " + as_string(url))) {
-        log_message("Failed to add subnets from remote SRS list " + as_string(url) + " to nftables", "error");
+    if (ok && !add_json_ruleset_subnets_to_nft_for_section(section, json_tmpfile, "Remote SRS rule set " + endpoint)) {
+        log_message("Failed to add subnets from remote SRS list " + endpoint + " to nftables", "error");
         ok = false;
     }
 
@@ -2401,7 +2418,7 @@ function import_subnets_from_remote_plain_file(url, section, settings) {
         return false;
 
     if (!download_to_file(url, tmpfile, service_proxy_address(settings, "lists")) || !file_nonempty(tmpfile)) {
-        log_message("Failed to download remote plain subnet list " + as_string(url) + "; skipping it until the next successful update", "error");
+        log_message("Failed to download remote plain subnet list " + remote_list_endpoint(url) + "; skipping it until the next successful update", "error");
         remove_file(tmpfile);
         return false;
     }
@@ -2427,9 +2444,8 @@ function import_subnets_from_remote_subnet_lists(section, settings) {
     log_message("Importing subnets from remote subnet lists for '" + section_name(section) + "' section", "info");
     let ok = true;
     for (let url in references) {
-        log_message("Importing subnets from URL: " + as_string(url), "info");
+        log_message("Importing subnets from URL: " + remote_list_endpoint(url), "info");
         let extension = singbox_rulesets_module().file_extension(url);
-        log_message("Detected file extension: '" + extension + "'", "debug");
         if (extension == "json") {
             log_message("Import subnets from a remote JSON list", "info");
             if (!import_subnets_from_remote_json_file(url, section, settings))
@@ -2685,6 +2701,13 @@ function run_pending_reload_if_requested() {
 }
 
 function subscription_update_common_locked(force, target_section, target_source_index) {
+    let activation_file = RUNTIME_STATE_DIR + "/subscription-apply.pending";
+    let retry_activation = file_exists_value(activation_file);
+    if (!retry_activation && (!ensure_dir(RUNTIME_STATE_DIR) || !write_file(activation_file, "pending\n"))) {
+        log_message("Failed to record pending subscription activation", "error");
+        return false;
+    }
+
     let result = subscription_cache_capture([
         "update-request",
         force ? "1" : "0",
@@ -2702,7 +2725,8 @@ function subscription_update_common_locked(force, target_section, target_source_
     let unchanged = arg_number(fields[2] || "0");
     let superseded = arg_number(fields[3] || "0");
 
-    if (updated == 0) {
+    if (updated == 0 && !retry_activation) {
+        remove_file(activation_file);
         if (superseded > 0) {
             log_message("Subscription update was superseded by newer configuration", "info");
             return true;
@@ -2718,7 +2742,9 @@ function subscription_update_common_locked(force, target_section, target_source_
         return true;
     }
 
-    log_message("Reloading sing-box to apply updated subscriptions", "info");
+    log_message(retry_activation
+        ? "Retrying pending subscription activation"
+        : "Preparing sing-box to apply updated subscriptions", "info");
     if (!module_success([ LIB_DIR + "/server/service.uc", "prepare-all-defaults" ]))
         return false;
     if (!module_success([ LIB_DIR + "/config/validator.uc", "validate-runtime" ])) {
@@ -2729,7 +2755,8 @@ function subscription_update_common_locked(force, target_section, target_source_
     if (!singbox_runtime_success([ "configure-service" ]))
         return false;
     let sing_box_config_path = option(uci_settings(), "config_path", "");
-    let sing_box_config_hash_before = file_md5(sing_box_config_path);
+    // A pending activation leaves the running configuration unknown.
+    let sing_box_config_hash_before = retry_activation ? "unknown" : file_md5(sing_box_config_path);
     let sing_box_pid_before = trim(module_output([ LIB_DIR + "/service/state.uc", "sing-box-service-runtime-pid" ]));
     module_success([ DNS_FAILOVER_UC, "stop-runtime" ]);
     if (!singbox_runtime_success([ "init-config", "0", "1", "1" ])) {
@@ -2758,7 +2785,12 @@ function subscription_update_common_locked(force, target_section, target_source_
     }
     if (!write_current_reload_state_clean())
         return false;
+    remove_file(activation_file);
 
+    if (updated == 0 && failed > 0 && superseded == 0) {
+        log_message("Pending subscription activation completed; the latest update still had errors", "info");
+        return false;
+    }
     if (failed > 0)
         log_message("Subscription update applied for changed rules; failed rules kept their previous cache", "info");
     else

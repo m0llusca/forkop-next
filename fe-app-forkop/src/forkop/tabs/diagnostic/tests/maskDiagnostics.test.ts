@@ -72,6 +72,51 @@ describe('diagnostic masking', () => {
     expect(masked).toContain('"listen_port": "MASKED"');
   });
 
+  it('masks remote URLs, private DNS paths, and provider tokens in sing-box exports', () => {
+    const config = {
+      route: {
+        rule_set: [
+          {
+            type: 'remote',
+            tag: 'rules',
+            url: 'https://test-user:test-pass@lists.example/signed?key=synthetic-token',
+          },
+        ],
+      },
+      dns: { servers: [{ tag: 'dns-server', path: '/private-dns-profile' }] },
+      endpoints: [
+        {
+          profile: { auth_token: 'auth-secret', license_key: 'license-secret' },
+        },
+      ],
+    };
+
+    expect(maskSingBoxConfigValue(config)).toEqual({
+      route: { rule_set: [{ type: 'remote', tag: 'rules', url: 'MASKED' }] },
+      dns: { servers: [{ tag: 'dns-server', path: 'MASKED' }] },
+      endpoints: [{ profile: { auth_token: 'MASKED', license_key: 'MASKED' } }],
+    });
+  });
+
+  it.each(['option', 'list'])(
+    'masks remote list references in %s lines of the global export',
+    (directive) => {
+      for (const field of [
+        'domain_ip_lists',
+        'remote_domain_lists',
+        'remote_subnet_lists',
+        'rule_set',
+        'rule_set_with_subnets',
+      ]) {
+        expect(
+          maskGlobalCheckText(
+            `\t${directive} ${field} 'https://lists.example/synthetic-token'`,
+          ),
+        ).toBe(`\t${directive} ${field} 'MASKED'`);
+      }
+    },
+  );
+
   it('masks sensitive global check UCI values while keeping visible structure stable', () => {
     const raw = [
       "config section 'main'",
