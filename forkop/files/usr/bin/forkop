@@ -213,6 +213,27 @@ function command_spec(command) {
     return commands[as_string(command)];
 }
 
+function run_reload(args) {
+    let temporary = fs.popen("mktemp -d /tmp/.forkop-reload-XXXXXX", "r");
+    if (!temporary)
+        return 1;
+
+    let directory = trim(temporary.read("all") || "");
+    if (temporary.close() != 0 || directory == "")
+        return 1;
+
+    let result_file = directory + "/result";
+    let invocation = "FORKOP_RELOAD_RESULT_FILE=" + shell_quote(result_file) + " " + command_from_args(args);
+    let status = normalize_status(system(invocation));
+    let preserve_dns = status != 0 && fs.readfile(result_file) == as_string(status);
+    fs.unlink(result_file);
+    fs.rmdir(directory);
+
+    if (status != 0 && !preserve_dns)
+        restore_dnsmasq_failsafe();
+    return status;
+}
+
 function run_spec(command, spec, user_args) {
     let module = module_path(spec[0]);
     if (!file_readable(module)) {
@@ -229,6 +250,9 @@ function run_spec(command, spec, user_args) {
     let count = int(spec[2] || 0);
     for (let i = 0; i < count; i++)
         push(args, user_args[i] || "");
+
+    if (command == "reload")
+        return run_reload(args);
 
     let status = normalize_status(system(command_from_args(args)));
     if (status != 0)

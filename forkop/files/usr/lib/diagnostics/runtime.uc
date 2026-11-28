@@ -1290,18 +1290,18 @@ function device_ipv4_address(interface) {
 
 function dns_check_router_resolver_available(domain) {
     for (let address in [ "127.0.0.1", SB_DNS_INBOUND_ADDRESS ]) {
-        if (address != "" && command_success_from_args([ "dig", "@" + address, domain, "+timeout=2", "+tries=1" ]))
+        if (dns_check_resolve_host(domain, address, 2) != "")
             return true;
     }
 
     let listen_address = replace(module_output(SINGBOX_RUNTIME_UC, [ "service-listen-address" ]), /[\r\n]+$/g, "");
-    if (listen_address != "" && command_success_from_args([ "dig", "@" + listen_address, domain, "+timeout=2", "+tries=1" ]))
+    if (dns_check_resolve_host(domain, listen_address, 2) != "")
         return true;
 
     let source_interfaces = option(settings(), "source_network_interfaces", "br-lan");
     for (let interface in words(source_interfaces)) {
         let address = device_ipv4_address(interface);
-        if (address != "" && command_success_from_args([ "dig", "@" + address, domain, "+timeout=2", "+tries=1" ]))
+        if (dns_check_resolve_host(domain, address, 2) != "")
             return true;
     }
 
@@ -1384,6 +1384,7 @@ function check_dns_available() {
         dhcp_config_status = 0;
 
     let display_dns_server = replace(status_output([ "mask-dns-server", dns_server ], null), /[\r\n]+$/g, "");
+    let display_bootstrap_dns_server = replace(status_output([ "mask-dns-server", bootstrap_dns_server ], null), /[\r\n]+$/g, "");
     write_json({
         dns_type,
         dns_server: display_dns_server,
@@ -1391,7 +1392,7 @@ function check_dns_available() {
         dns_server_count: length(active.state.main_servers),
         dns_status,
         dns_on_router,
-        bootstrap_dns_server,
+        bootstrap_dns_server: display_bootstrap_dns_server,
         bootstrap_dns_server_index: active.state.bootstrap_index,
         bootstrap_dns_server_count: length(active.state.bootstrap_servers),
         bootstrap_dns_status,

@@ -29,6 +29,16 @@ class DownloadServer(BaseHTTPRequestHandler):
             self.send_response(200)
             self.end_headers()
             self.wfile.write(PAYLOAD)
+        elif self.path.startswith("/private/domains."):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"example.org\n")
+        elif self.path.startswith("/private/rules.json"):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(
+                b'{"version":3,"rules":[{"domain_suffix":["example.org"]}]}'
+            )
         elif self.path == "/incomplete" and self.server.requests.count(("GET", self.path)) == 1:
             self.send_response(200)
             self.send_header("Content-Length", str(len(PAYLOAD) + 1))
@@ -69,7 +79,18 @@ class RemoteListDownloadTests(unittest.TestCase):
         definitions, _ = source.rsplit('\nlet mode = ARGV[0] || "";', 1)
         self.driver = self.directory / "download.uc"
         self.driver.write_text(
-            definitions + "\nexit(download_to_file(ARGV[0], ARGV[1], ARGV[2]) ? 0 : 1);\n"
+            definitions
+            + """
+if (ARGV[3] == "domains")
+    exit(import_domains_from_remote_domain_lists({
+        ".name": "test_domains", remote_domain_lists: [ ARGV[0] ]
+    }, {}) ? 0 : 1);
+if (ARGV[3] == "subnets")
+    exit(import_subnets_from_remote_json_file(ARGV[0], {
+        ".name": "test_subnets"
+    }, {}) ? 0 : 1);
+exit(download_to_file(ARGV[0], ARGV[1], ARGV[2]) ? 0 : 1);
+"""
         )
         self.download = self.directory / "list with spaces"
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), DownloadServer)
@@ -80,9 +101,9 @@ class RemoteListDownloadTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.target = f"127.0.0.1:{self.server.server_port}"
 
-    def run_download(self, url, proxy="", **env):
+    def run_download(self, url, proxy="", mode="", **env):
         return subprocess.run(
-            ["ucode", "-L", str(LIB), str(self.driver), url, str(self.download), proxy],
+            ["ucode", "-L", str(LIB), str(self.driver), url, str(self.download), proxy, mode],
             env={**os.environ, "FORKOP_LIB": str(LIB), **env},
             capture_output=True,
             text=True,
@@ -151,6 +172,67 @@ class RemoteListDownloadTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(self.server.requests, [("GET", "/unavailable")] * 3)
 
+    def run_with_log_capture(self, path, mode=""):
+        bin_dir = self.directory / "bin"
+        bin_dir.mkdir()
+        logger = bin_dir / "logger"
+        logger.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$LIST_LOG"\n')
+        logger.chmod(0o755)
+        log = self.directory / "list.log"
+        url = f"http://list-user:list-password@{self.target}{path}#private-fragment"
+        uci_dir = self.directory / "uci"
+        uci_dir.mkdir()
+        (uci_dir / "forkop").write_text(
+            "config section 'test_subnets'\n"
+            "  option action 'bypass'\n"
+            "  list rule_set_with_subnets '/tmp/fixture-rules.json'\n"
+        )
+        result = self.run_download(
+            url,
+            mode=mode,
+            LIST_LOG=str(log),
+            PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+            TMP_RULESET_FOLDER=str(self.directory / "rulesets"),
+            FORKOP_UCI_CONFIG_DIR=str(uci_dir),
+        )
+        return result, log.read_text()
+
+    def assert_log_hides_url_credentials(self, log):
+        private_values = (
+            "list-user", "list-password", "private/", "extension-secret",
+            "token=", "query-secret", "private-fragment",
+        )
+        for private_value in private_values:
+            self.assertNotIn(private_value, log)
+        self.assertIn(f"http://{self.target}", log)
+
+    def test_failed_list_download_logs_only_the_endpoint_on_all_retries(self):
+        path = "/private/unavailable?token=query-secret"
+        result, log = self.run_with_log_capture(path)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.server.requests, [("GET", path)] * 3)
+        self.assert_log_hides_url_credentials(log)
+        for attempt in range(1, 4):
+            self.assertIn(f"Attempt {attempt}/3", log)
+
+    def test_successful_domain_import_logs_only_the_endpoint(self):
+        path = "/private/domains.extension-secret?token=query-secret"
+        result, log = self.run_with_log_capture(path, mode="domains")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.server.requests, [("GET", path)])
+        self.assert_log_hides_url_credentials(log)
+        self.assertIn("Import domains from a remote plain-text list", log)
+
+    def test_nft_warning_for_remote_subnets_logs_only_the_endpoint(self):
+        path = "/private/rules.json?token=query-secret"
+        result, log = self.run_with_log_capture(path, mode="subnets")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.server.requests, [("GET", path)])
+        self.assert_log_hides_url_credentials(log)
+        self.assertIn(
+            f"Remote JSON rule set http://{self.target} has no ip_cidr entries",
+            log,
+        )
 
     def test_not_modified_does_not_promote_a_previous_partial_body(self):
         result = self.run_download(f"http://{self.target}/incomplete")
