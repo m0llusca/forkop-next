@@ -36,6 +36,7 @@ it('links Servers to existing source/rule editors through native activation with
   map.append(tabs);
   document.body.append(map);
   native.tabs.initTabGroup(tabs.childNodes);
+  expect(output.nextElementSibling?.className).toBe('fkp-workspace-sources');
   const link = [...dashboard.querySelectorAll('button')].find(
     (b) => b.textContent === 'Добавить или изменить источники',
   );

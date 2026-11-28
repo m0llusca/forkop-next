@@ -250,7 +250,7 @@ function createSettingsContent(section, capabilities) {
   o = section.option(
     form.Flag,
     "dns_detour_enabled",
-    _("DNS through proxy"),
+    _("Main DNS through selected rule"),
     _("Route main DNS requests through the selected section."),
   );
   configureDownloadViaProxyFlag(o, "dns_detour_section");
@@ -258,7 +258,7 @@ function createSettingsContent(section, capabilities) {
   o = section.option(
     form.ListValue,
     "dns_detour_section",
-    _("DNS requests through section"),
+    _("Rule for main DNS"),
   );
   o.depends("dns_detour_enabled", "1");
   configureDownloadSectionOption(o, "dns_detour_section", capabilities);

@@ -7,12 +7,17 @@ return baseclass.extend({
     const option = section.option(form.DummyValue, "_next_panel");
     option.rawhtml = true;
     option.cfgvalue = function () {
-      const overviewState = function (state) {
-        if (!state || !state.service || !state.service.forkop)
-          return { error: "unavailable" };
+      let lastRuntime;
+      const overviewState = function (state, readFailed) {
+        if (state && state.service && state.service.forkop) lastRuntime = state;
+        state = lastRuntime;
+        const unavailable =
+          readFailed || main.store.get().runtimeUiStateFreshness.unavailable;
+        if (!state) return { error: "unavailable" };
         const running = state.service.forkop.running;
         return {
           running: running === 1 ? true : running === 0 ? false : undefined,
+          unavailable: Boolean(unavailable),
           pending: Boolean(
             state.actions &&
               state.actions.service &&
@@ -55,7 +60,9 @@ return baseclass.extend({
         readRuntime: function () {
           return main
             .refreshRuntimeUiState({ force: true })
-            .then(overviewState);
+            .then(function (state) {
+              return overviewState(state, !state);
+            });
         },
         subscribeRuntime: function (listener) {
           // The shared service replays its cache synchronously at registration.
@@ -64,8 +71,24 @@ return baseclass.extend({
           const unsubscribe = main.subscribeRuntimeUiState(function (state) {
             listener(overviewState(state), { cached: registering });
           });
+          const unsubscribeFreshness = main.store.subscribe(function (
+            next,
+            prev,
+            diff,
+          ) {
+            if (
+              diff.runtimeUiStateFreshness &&
+              next.runtimeUiStateFreshness.unavailable !==
+                prev.runtimeUiStateFreshness.unavailable
+            ) {
+              listener(overviewState());
+            }
+          });
           registering = false;
-          return unsubscribe;
+          return function () {
+            unsubscribe();
+            unsubscribeFreshness();
+          };
         },
       });
     };

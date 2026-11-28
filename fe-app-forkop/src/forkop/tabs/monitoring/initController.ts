@@ -75,7 +75,7 @@ function normalizeConnectionsPayload(value: unknown): ClashConnectionsPayload {
   return value as ClashConnectionsPayload;
 }
 
-const RENDER_INTERVAL_MS = 500;
+const AGE_UPDATE_INTERVAL_MS = 1000;
 const CONNECTIONS_RPC_POLL_INTERVAL_MS = 1500;
 const CONNECTIONS_SOCKET_IDLE_MS = 5000;
 const CLOSED_CONNECTION_LIMIT = 300;
@@ -87,7 +87,7 @@ let monitoringMountId = 0;
 let monitoringLifecycleRegistered = false;
 let monitoringControllerInitialized = false;
 let serviceStateUnsubscribe: (() => void) | null = null;
-let renderTimer: ReturnType<typeof setInterval> | null = null;
+let ageTimer: ReturnType<typeof setInterval> | null = null;
 let connectionsPollTimer: ReturnType<typeof setInterval> | null = null;
 let connectionsSocketTimer: ReturnType<typeof setTimeout> | null = null;
 let connectionsSocketUrl = '';
@@ -289,9 +289,12 @@ function formatDuration(ms: number): string {
   return `${minutes}:${pad(seconds)}`;
 }
 
-function formatConnectionDuration(connection: MonitoredConnection): string {
+function formatConnectionDuration(
+  connection: MonitoredConnection,
+  now = Date.now(),
+): string {
   const startedAt = parseStartedAt(connection);
-  const finishedAt = connection.closedAt || monitoringPausedAt || Date.now();
+  const finishedAt = connection.closedAt || monitoringPausedAt || now;
 
   return formatDuration(finishedAt - startedAt);
 }
@@ -794,55 +797,117 @@ function renderTableCell(label: string, children: (Node | string)[]) {
   return cell;
 }
 
+function getConnectionRowValues(connection: MonitoredConnection) {
+  return {
+    host: getTargetCellParts(connection).primary,
+    network: getNetwork(connection),
+    route: getRoute(connection),
+    download: formatBytes(connection.download),
+    upload: formatBytes(connection.upload),
+    source: getSourceCellParts(connection),
+  };
+}
+
 function renderConnectionRow(connection: MonitoredConnection) {
-  const target = getTargetCellParts(connection);
-  const source = getSourceCellParts(connection);
+  const values = getConnectionRowValues(connection);
+  const host = renderValue(values.host);
+  const network = renderValue(values.network, 'fkp_monitoring-page__network');
+  const route = renderValue(values.route, 'fkp_monitoring-page__route');
+  const age = renderValue(formatConnectionDuration(connection));
+  const download = renderValue(values.download);
+  const upload = renderValue(values.upload);
+  const sourceCell = renderTableCell(_('Source'), [
+    renderSourceValue(values.source),
+  ]);
   const isClosing = closingConnectionIds.has(connection.id);
   const cells = [
-    renderTableCell(_('Host'), [renderValue(target.primary)]),
-    renderTableCell(_('Type'), [
-      renderValue(getNetwork(connection), 'fkp_monitoring-page__network'),
-    ]),
-    renderTableCell(_('Route'), [
-      renderValue(getRoute(connection), 'fkp_monitoring-page__route'),
-    ]),
-    renderTableCell(_('Time'), [
-      renderValue(formatConnectionDuration(connection)),
-    ]),
-    renderTableCell(_('Downloaded'), [
-      renderValue(formatBytes(connection.download)),
-    ]),
-    renderTableCell(_('Uploaded'), [
-      renderValue(formatBytes(connection.upload)),
-    ]),
-    renderTableCell(_('Source'), [renderSourceValue(source)]),
+    renderTableCell(_('Host'), [host]),
+    renderTableCell(_('Type'), [network]),
+    renderTableCell(_('Route'), [route]),
+    renderTableCell(_('Time'), [age]),
+    renderTableCell(_('Downloaded'), [download]),
+    renderTableCell(_('Uploaded'), [upload]),
+    sourceCell,
   ];
+  let closeButton: HTMLButtonElement | null = null;
   if (activeTab === 'active') {
-    cells.push(
-      renderTableCell(_('Close'), [
-        E(
-          'button',
-          {
-            class: 'btn cbi-button fkp_monitoring-page__row-action',
-            title: _('Close connection'),
-            'aria-label': _('Close connection'),
-            type: 'button',
-            value: connection.id,
-            ...(isClosing || failed ? { disabled: true } : {}),
-          },
-          [renderXIcon24()],
-        ),
-      ]),
+    closeButton = E(
+      'button',
+      {
+        class: 'btn cbi-button fkp_monitoring-page__row-action',
+        title: _('Close connection'),
+        'aria-label': _('Close connection'),
+        type: 'button',
+        value: connection.id,
+        ...(isClosing || failed ? { disabled: true } : {}),
+      },
+      [renderXIcon24()],
     );
+    cells.push(renderTableCell(_('Close'), [closeButton]));
   }
 
-  return E(
+  const element = E(
     'tr',
     {
       class: isClosing ? 'fkp_monitoring-page__row--closing' : '',
     },
     cells,
   );
+  return {
+    element,
+    host,
+    network,
+    route,
+    age,
+    download,
+    upload,
+    sourceCell,
+    source: values.source,
+    closedAt: connection.closedAt,
+    closeButton,
+  };
+}
+
+type ConnectionRow = ReturnType<typeof renderConnectionRow>;
+
+function updateValue(element: HTMLSpanElement, value: string) {
+  const text = value || '-';
+  if (element.dataset.copyValue === text) return;
+  if (element.firstChild instanceof Text) element.firstChild.data = text;
+  else element.textContent = text;
+  element.title = text;
+  element.dataset.copyValue = text;
+}
+
+function patchConnectionRow(
+  row: ConnectionRow,
+  connection: MonitoredConnection,
+) {
+  const values = getConnectionRowValues(connection);
+  updateValue(row.host, values.host);
+  updateValue(row.network, values.network);
+  updateValue(row.route, values.route);
+  updateValue(row.download, values.download);
+  updateValue(row.upload, values.upload);
+  if (
+    row.source.primary !== values.source.primary ||
+    row.source.ip !== values.source.ip ||
+    row.source.copyValue !== values.source.copyValue
+  ) {
+    row.sourceCell.replaceChildren(renderSourceValue(values.source));
+    row.source = values.source;
+  }
+  if (row.closedAt !== connection.closedAt) {
+    row.closedAt = connection.closedAt;
+    updateValue(row.age, formatConnectionDuration(connection));
+  }
+  const isClosing = closingConnectionIds.has(connection.id);
+  const closingClass = 'fkp_monitoring-page__row--closing';
+  if (row.element.classList.contains(closingClass) !== isClosing)
+    row.element.classList.toggle(closingClass, isClosing);
+  const disabled = isClosing || failed;
+  if (row.closeButton && row.closeButton.disabled !== disabled)
+    row.closeButton.disabled = disabled;
 }
 
 function renderStateRow(text: string, className = '') {
@@ -868,14 +933,7 @@ function renderStateRow(text: string, className = '') {
   ]);
 }
 
-function renderConnectionsTable(
-  connections: MonitoredConnection[],
-  state?: { text: string; className?: string },
-) {
-  const rows = state
-    ? [renderStateRow(state.text, state.className)]
-    : connections.map(renderConnectionRow);
-
+function renderConnectionsTable(body: HTMLTableSectionElement) {
   return E('div', { class: 'fkp_monitoring-page__table-wrap' }, [
     E(
       'table',
@@ -893,10 +951,80 @@ function renderConnectionsTable(
             ...(activeTab === 'active' ? [E('th', {}, _('Close'))] : []),
           ]),
         ]),
-        E('tbody', {}, rows),
+        body,
       ],
     ),
   ]);
+}
+
+interface ConnectionsTable {
+  container: HTMLElement;
+  tab: MonitoringTabId;
+  body: HTMLTableSectionElement;
+  rows: Map<string, ConnectionRow>;
+  state?: { text: string; className: string };
+}
+
+let renderedTable: ConnectionsTable | null = null;
+
+function getConnectionsTable(container: HTMLElement) {
+  if (
+    renderedTable?.container === container &&
+    renderedTable.tab === activeTab &&
+    container.contains(renderedTable.body)
+  )
+    return renderedTable;
+
+  const body = E('tbody', {}, []);
+  container.replaceChildren(renderConnectionsTable(body));
+  renderedTable = { container, tab: activeTab, body, rows: new Map() };
+  return renderedTable;
+}
+
+function showTableState(table: ConnectionsTable, text: string, className = '') {
+  if (table.state?.text === text && table.state.className === className) return;
+  table.rows.clear();
+  table.body.replaceChildren(renderStateRow(text, className));
+  table.state = { text, className };
+}
+
+function reconcileConnectionRows(
+  table: ConnectionsTable,
+  connections: MonitoredConnection[],
+  patchRows: boolean,
+) {
+  const { body, rows } = table;
+  const focused = document.activeElement;
+  if (table.state) {
+    body.replaceChildren();
+    table.state = undefined;
+  }
+  const ids = new Set(connections.map(({ id }) => id));
+  for (const [id, row] of rows) {
+    if (!ids.has(id)) {
+      row.element.remove();
+      rows.delete(id);
+    }
+  }
+
+  let nextRow = body.firstElementChild;
+  for (const connection of connections) {
+    let row = rows.get(connection.id);
+    if (row) {
+      if (patchRows) patchConnectionRow(row, connection);
+    } else {
+      row = renderConnectionRow(connection);
+      rows.set(connection.id, row);
+    }
+    if (row.element !== nextRow) body.insertBefore(row.element, nextRow);
+    nextRow = row.element.nextElementSibling;
+  }
+  if (
+    focused instanceof HTMLElement &&
+    body.contains(focused) &&
+    document.activeElement !== focused
+  )
+    focused.focus({ preventScroll: true });
 }
 
 function isNodeInsideMonitoring(node: Node | null): boolean {
@@ -916,7 +1044,9 @@ function isTextSelectionInsideMonitoring(): boolean {
   );
 }
 
-function renderConnections(options: { force?: boolean } = {}) {
+function renderConnections(
+  options: { force?: boolean; ageOnly?: boolean } = {},
+) {
   const container = document.getElementById('monitoring-connections');
   if (!container) {
     return;
@@ -938,34 +1068,30 @@ function renderConnections(options: { force?: boolean } = {}) {
 
   renderSkippedForSelection = false;
   const previousScrollLeft = container.scrollLeft;
+  const table = getConnectionsTable(container);
 
   if (serviceAvailability === 'stopped') {
-    container.replaceChildren(
-      renderConnectionsTable([], {
-        text: _(
-          'Forkop service is stopped. Start the service to display connections.',
-        ),
-      }),
+    showTableState(
+      table,
+      _('Forkop service is stopped. Start the service to display connections.'),
     );
     return;
   }
 
   if (loading) {
-    container.replaceChildren(
-      renderConnectionsTable([], {
-        text: _('Loading connections'),
-        className: 'fkp_monitoring-page__state--loading',
-      }),
+    showTableState(
+      table,
+      _('Loading connections'),
+      'fkp_monitoring-page__state--loading',
     );
     return;
   }
 
   if (failed && !stale) {
-    container.replaceChildren(
-      renderConnectionsTable([], {
-        text: _('Connections are unavailable'),
-        className: 'fkp_monitoring-page__state--error',
-      }),
+    showTableState(
+      table,
+      _('Connections are unavailable'),
+      'fkp_monitoring-page__state--error',
     );
     return;
   }
@@ -973,19 +1099,39 @@ function renderConnections(options: { force?: boolean } = {}) {
   const visibleConnections = getVisibleConnections();
 
   if (visibleConnections.length === 0) {
-    container.replaceChildren(
-      renderConnectionsTable([], {
-        text:
-          activeTab === 'active'
-            ? _('No active connections')
-            : _('No closed connections'),
-      }),
+    showTableState(
+      table,
+      activeTab === 'active'
+        ? _('No active connections')
+        : _('No closed connections'),
     );
     return;
   }
 
-  container.replaceChildren(renderConnectionsTable(visibleConnections));
-  container.scrollLeft = previousScrollLeft;
+  reconcileConnectionRows(table, visibleConnections, !options.ageOnly);
+  if (container.scrollLeft !== previousScrollLeft)
+    container.scrollLeft = previousScrollLeft;
+}
+
+function updateConnectionAges() {
+  if (renderedTable?.tab !== 'active' || isTextSelectionInsideMonitoring())
+    return;
+
+  const now = Date.now();
+  for (const [id, row] of renderedTable.rows) {
+    const connection = activeConnections.get(id);
+    if (connection)
+      updateValue(row.age, formatConnectionDuration(connection, now));
+  }
+}
+
+function tickConnectionAges() {
+  if (monitoringPaused || activeTab !== 'active') return;
+
+  // A numeric search can gain or lose matches as connection times change.
+  if (/^[0-9:]+$/.test(normalizeSearchValue(searchQuery)))
+    renderConnections({ ageOnly: true });
+  updateConnectionAges();
 }
 
 function flushRenderAfterSelection() {
@@ -994,6 +1140,7 @@ function flushRenderAfterSelection() {
   }
 
   renderConnections({ force: true });
+  updateConnectionAges();
 }
 
 function setMonitoringPaused(paused: boolean) {
@@ -1005,6 +1152,7 @@ function setMonitoringPaused(paused: boolean) {
   monitoringPausedAt = paused ? Date.now() : null;
   renderSkippedForSelection = false;
   renderControls();
+  updateConnectionAges();
 
   if (!paused) {
     const payload = pendingConnectionsPayload;
@@ -1634,23 +1782,18 @@ async function onPageMount() {
   document.addEventListener('selectionchange', flushRenderAfterSelection);
   document.addEventListener('copy', handleMonitoringValueCopy);
 
-  renderTimer = setInterval(() => {
-    if (monitoringPaused) {
-      return;
-    }
-
-    renderConnections();
-  }, RENDER_INTERVAL_MS);
+  ageTimer = setInterval(tickConnectionAges, AGE_UPDATE_INTERVAL_MS);
 }
 
 function onPageUnmount() {
   monitoringMounted = false;
   monitoringMountId += 1;
 
-  if (renderTimer) {
-    clearInterval(renderTimer);
-    renderTimer = null;
+  if (ageTimer) {
+    clearInterval(ageTimer);
+    ageTimer = null;
   }
+  renderedTable = null;
 
   stopConnectionsUpdates();
   serviceStateUnsubscribe?.();

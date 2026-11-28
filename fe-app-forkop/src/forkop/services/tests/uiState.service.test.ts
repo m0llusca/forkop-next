@@ -55,6 +55,46 @@ describe('applyUiStateToStore', () => {
     store.reset();
   });
 
+  it.each([false, true])(
+    'uses the newest job progress in either snapshot order (reverse %s)',
+    (reverse) => {
+      const old = {
+        success: true,
+        running: true,
+        kind: 'latency',
+        latency_type: 'proxy_list',
+        section: 'main',
+        tag: 'one',
+        job_id: '100-9',
+        progress: { completed: 1, total: 99, failed: 0 },
+      } as const;
+      const newer = {
+        ...old,
+        job_id: '100-10',
+        progress: { completed: 2, total: 5, failed: 0 },
+      };
+      const jobs = [newer, old];
+      applyUiStateToStore(
+        createUiState({ latency: reverse ? jobs.reverse() : jobs }),
+      );
+      expect(store.get().sectionsWidget.latencyProgressSections.main).toEqual(
+        newer.progress,
+      );
+    },
+  );
+
+  it('does not project an older running job beside a newer terminal result', () => {
+    applyUiStateToStore(
+      createUiState({
+        subscription: [
+          { success: true, running: true, section: 'main', job_id: '100-9' },
+          { success: true, running: false, section: 'main', job_id: '100-10' },
+        ],
+      }),
+    );
+    expect(store.get().sectionsWidget.subscriptionUpdatingSections).toEqual({});
+  });
+
   it('applies service, capability, and running action state before first render', () => {
     applyUiStateToStore(
       createUiState({

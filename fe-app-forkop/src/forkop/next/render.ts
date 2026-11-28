@@ -16,6 +16,7 @@ import {
 export interface OverviewRuntime {
   running?: boolean;
   pending?: boolean;
+  unavailable?: boolean;
   error?: string;
 }
 export interface OverviewAdapters {
@@ -80,6 +81,7 @@ export function renderNextPanel(
       'Маршрут или состояние сервиса изменились. Повторите проверку соединения.';
   }
   let runtime: OverviewRuntime | undefined;
+  let lastKnownRunning: boolean | undefined;
   let servicePending = false;
   const serviceControl = el('button', 'Включить сервис');
   serviceControl.type = 'button';
@@ -138,6 +140,7 @@ export function renderNextPanel(
       servicePending ||
       runtime?.pending === true ||
       typeof runtime?.running !== 'boolean' ||
+      runtime?.unavailable === true ||
       Boolean(runtime?.error);
     serviceControl.setAttribute(
       'aria-busy',
@@ -148,7 +151,6 @@ export function renderNextPanel(
   serviceControl.onclick = async () => {
     if (serviceControl.disabled || !adapters.changeService) return;
     servicePending = true;
-    invalidateProbe();
     updateServiceControl();
     service.textContent = 'Выполняется действие сервиса…';
     notice.textContent = '';
@@ -158,7 +160,10 @@ export function renderNextPanel(
       );
       if (!result.success)
         notice.textContent = `Не удалось изменить состояние сервиса: ${result.error || 'неизвестная ошибка'}`;
-      else notice.textContent = 'Действие сервиса завершено.';
+      else {
+        invalidateProbe();
+        notice.textContent = 'Действие сервиса завершено.';
+      }
     } catch (error) {
       notice.textContent = `Не удалось изменить состояние сервиса: ${error instanceof Error ? error.message : 'нет связи с роутером'}`;
     } finally {
@@ -261,7 +266,7 @@ export function renderNextPanel(
     domain.removeAttribute('aria-invalid');
     hasProbe = true;
     const revision = ++probeRevision;
-    const current = () => revision === probeRevision && visible();
+    const current = () => revision === probeRevision && root.isConnected;
     connection.dataset.state = 'pending';
     connection.textContent = `Проверяем ${target} с роутера…`;
     try {
@@ -302,6 +307,11 @@ export function renderNextPanel(
     }
   });
   probeButton.className = 'fkp-next-primary-action';
+  domain.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    if (!probeButton.disabled) probeButton.click();
+  });
   const probeForm = el('div', '', 'fkp-next-probe-form');
   probeForm.append(domainLabel, probeButton);
   check.append(
@@ -527,24 +537,36 @@ export function renderNextPanel(
   ) {
     if (evidence?.cached && hasFreshRuntime) return;
     if (!evidence?.cached) hasFreshRuntime = true;
-    if (
-      state?.running !== runtime?.running ||
-      Boolean(state?.pending) !== Boolean(runtime?.pending) ||
-      state?.error !== runtime?.error
-    )
-      invalidateProbe();
-    runtime = state;
+    const unavailable = Boolean(state?.unavailable || state?.error);
+    if (!unavailable && typeof state?.running === 'boolean') {
+      if (lastKnownRunning !== undefined && state.running !== lastKnownRunning)
+        invalidateProbe();
+      lastKnownRunning = state.running;
+    }
+    if (!unavailable && state?.pending && !runtime?.pending) invalidateProbe();
+    runtime = unavailable
+      ? { ...state, running: state?.running ?? lastKnownRunning }
+      : state;
     updateServiceControl();
-    service.textContent =
-      state?.pending || servicePending
-        ? 'Выполняется действие сервиса…'
-        : state?.error
-          ? 'Состояние сервиса недоступно. Обновите данные.'
-          : state?.running === true
-            ? 'Сервис запущен'
-            : state?.running === false
-              ? 'Сервис остановлен'
-              : 'Состояние сервиса неизвестно';
+    if (servicePending || (!unavailable && state?.pending)) {
+      service.textContent = 'Выполняется действие сервиса…';
+    } else if (unavailable) {
+      const previous = runtime?.running;
+      const evidence =
+        previous === true
+          ? 'При последней проверке сервис был запущен.'
+          : previous === false
+            ? 'При последней проверке сервис был остановлен.'
+            : 'Обновите данные.';
+      service.textContent = `Состояние сервиса недоступно. ${evidence}`;
+    } else {
+      service.textContent =
+        state?.running === true
+          ? 'Сервис запущен'
+          : state?.running === false
+            ? 'Сервис остановлен'
+            : 'Состояние сервиса неизвестно';
+    }
   }
   async function refresh(refreshAdvanced = true) {
     void telemetry.refresh();
@@ -573,7 +595,6 @@ export function renderNextPanel(
             const response = await loadConnections();
             if (!alive()) return;
             if (!response.success) {
-              invalidateProbe();
               selected.textContent =
                 'Выбранный сервер недоступен. Обновите данные.';
               routesOutput.textContent =
@@ -591,7 +612,11 @@ export function renderNextPanel(
                 ])
                 .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
             );
-            if (signature !== selectedSignature) invalidateProbe();
+            if (
+              selectedSignature !== undefined &&
+              signature !== selectedSignature
+            )
+              invalidateProbe();
             selectedSignature = signature;
             const primary =
               groups.find((g) => g.sectionName === 'main') || groups[0];
@@ -639,7 +664,6 @@ export function renderNextPanel(
                 'Выбранного сервера нет. Настройте подключение на вкладке Dashboard.';
           } catch {
             if (alive()) {
-              invalidateProbe();
               selected.textContent =
                 'Не удалось загрузить выбранный сервер. Обновите данные.';
               routesOutput.textContent =
@@ -682,7 +706,6 @@ export function renderNextPanel(
         void refresh();
       } else void telemetry.refresh();
     } else if (!visible() && subscribed) {
-      invalidateProbe();
       subscribed = false;
       unsubscribe?.();
       unsubscribe = undefined;
@@ -691,6 +714,7 @@ export function renderNextPanel(
       resumeRefresh = true;
     }
     if (!root.isConnected) {
+      probeRevision++;
       telemetry.stop();
       observer.disconnect();
       document.removeEventListener('visibilitychange', updateVisibility);

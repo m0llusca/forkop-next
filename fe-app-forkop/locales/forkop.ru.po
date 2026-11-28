@@ -2752,3 +2752,27 @@ msgstr "Не удалось загрузить сведения о компон�
 
 msgid "Retry loading components"
 msgstr "Повторить загрузку"
+
+msgid "Diagnostics completed at %s"
+msgstr "Диагностика завершена %s"
+
+msgid "Configuration or service state changed since these checks began. Run diagnostics again."
+msgstr "После запуска диагностики изменились настройки или состояние сервиса. Запустите её снова."
+
+msgid "Main DNS through selected rule"
+msgstr "Основной DNS через выбранное правило"
+
+msgid "Rule for main DNS"
+msgstr "Правило для основного DNS"
+
+msgid "Refresh source history"
+msgstr "Обновить историю"
+
+msgid "Loading source history…"
+msgstr "Загружаем историю источников…"
+
+msgid "Source history unavailable."
+msgstr "История источников недоступна."
+
+msgid "Showing previous source history."
+msgstr "Показана предыдущая история."

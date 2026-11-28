@@ -1,7 +1,10 @@
 import { ForkopShellMethods } from '../methods';
 import { logger } from '../services/logger.service';
 import { store } from '../services/store.service';
-import { refreshRuntimeUiState } from '../services/runtimeUiState.service';
+import {
+  getCachedRuntimeUiState,
+  refreshRuntimeUiState,
+} from '../services/runtimeUiState.service';
 import { Forkop } from '../types';
 
 let latestServicesInfoRequestId = 0;
@@ -24,6 +27,7 @@ function getSettledMethodResponse<T>(
 
 export async function fetchServicesInfo() {
   const requestId = ++latestServicesInfoRequestId;
+  const previousUiState = getCachedRuntimeUiState();
   const uiState = await refreshRuntimeUiState({ force: true });
 
   if (requestId !== latestServicesInfoRequestId) {
@@ -42,6 +46,9 @@ export async function fetchServicesInfo() {
   if (requestId !== latestServicesInfoRequestId) {
     return;
   }
+
+  const newerUiState = getCachedRuntimeUiState();
+  if (newerUiState !== previousUiState) return newerUiState;
 
   const forkop = getSettledMethodResponse('getStatus', forkopResult);
   const singbox = getSettledMethodResponse('getSingBoxStatus', singboxResult);

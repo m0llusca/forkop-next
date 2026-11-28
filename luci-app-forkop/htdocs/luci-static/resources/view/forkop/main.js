@@ -1924,6 +1924,7 @@ var workspaceStyles = `
   .fkp-workspace .fkp_monitoring-page__table tr {border:1px solid var(--next-line);border-radius:10px;background:var(--next-surface);padding:12px;margin-bottom:10px}
 }
 @media (max-width:880px) {
+  .fkp-workspace[data-active-tab=dashboard] .fkp-workspace-description {display:none}
   .fkp-workspace :is(#cbi-forkop-section,#cbi-forkop-server) :is(.cbi-section-table-titles,.cbi-section-table-row)>:is(:first-child,:nth-child(2),:nth-child(3)) {width:auto!important;min-width:0;white-space:normal;text-align:left!important}
   .fkp-workspace :is(#cbi-forkop-section,#cbi-forkop-server) tr[data-sid] input[type=checkbox] {margin:0!important;display:inline-block}
   #cbi-forkop.fkp-workspace ~ .cbi-page-actions {margin:-6px 0 20px;padding:12px 14px;justify-content:stretch}
@@ -2089,6 +2090,13 @@ function createActionMenu(label, items2, options = {}) {
   }
   decorateActionMenuItems(popover);
   details.append(summary, popover);
+  const restoreTriggerFocus = () => {
+    if (summary.isConnected && details.contains(summary) && summary.getAttribute("aria-disabled") !== "true" && !summary.closest(
+      '[hidden], [inert], [aria-hidden="true"], [data-tab-active="false"]'
+    )) {
+      summary.focus();
+    }
+  };
   details.addEventListener("toggle", () => {
     const doc = details.ownerDocument;
     ensureDocumentDismissal(doc);
@@ -2113,7 +2121,7 @@ function createActionMenu(label, items2, options = {}) {
       event.preventDefault();
       event.stopPropagation();
       details.open = false;
-      summary.focus();
+      restoreTriggerFocus();
       return;
     }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") {
@@ -2142,7 +2150,11 @@ function createActionMenu(label, items2, options = {}) {
     const target = event.target instanceof Element ? event.target : null;
     const button = target?.closest("button");
     if (button && popover.contains(button) && !button.disabled) {
+      const focusedInside = popover.contains(
+        details.ownerDocument.activeElement
+      );
       details.open = false;
+      if (focusedInside) restoreTriggerFocus();
     }
   });
   return details;
@@ -3418,34 +3430,61 @@ function prettyBytes(n) {
 
 // src/forkop/tabs/dashboard/partials/sourceEvidence.ts
 async function loadSourceEvidence(section) {
-  const result = await executeShellCommand({
-    command: "/usr/bin/forkop",
-    args: ["source_evidence", section],
-    timeout: 1e4,
-    operationName: "\u0418\u0441\u0442\u043E\u0440\u0438\u044F \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A\u043E\u0432"
-  });
   try {
+    const result = await executeShellCommand({
+      command: "/usr/bin/forkop",
+      args: ["source_evidence", section],
+      timeout: 1e4,
+      operationName: "\u0418\u0441\u0442\u043E\u0440\u0438\u044F \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A\u043E\u0432"
+    });
     const value = JSON.parse(result.stdout);
-    return value.success && value.data?.section === section && Array.isArray(value.data.sources) ? value.data.sources : void 0;
+    return (result.code ?? 0) === 0 && value.success && value.data?.section === section && Array.isArray(value.data.sources) ? value.data.sources : void 0;
   } catch {
     return void 0;
   }
 }
-function renderSourceEvidence(section, count, sources) {
-  const root = document.createElement("details");
-  root.className = "fkp-source-evidence";
-  const title = document.createElement("summary");
-  title.textContent = `\u0418\u0441\u0442\u043E\u0447\u043D\u0438\u043A\u0438 \u0438 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 \u0438\u043C\u043F\u043E\u0440\u0442\u0430 (${count})`;
-  root.append(title);
+var historyBySection = /* @__PURE__ */ new Map();
+var restoredDisclosures = /* @__PURE__ */ new WeakSet();
+var refreshEvent = "forkop:refresh-source-evidence";
+function invalidateSourceEvidence(section) {
+  for (const [name, cached] of historyBySection) {
+    if (!section || name === section) cached.revision++;
+  }
+  for (const disclosure of document.querySelectorAll(
+    ".fkp-source-evidence[open]"
+  )) {
+    if (!section || disclosure.dataset.sourceEvidence === section)
+      disclosure.dispatchEvent(new Event(refreshEvent));
+  }
+}
+function restoreSourceEvidenceDisclosure(disclosure) {
+  restoredDisclosures.add(disclosure);
+  disclosure.open = true;
+}
+async function readSourceHistory(section, cached) {
+  do {
+    cached.followUp = false;
+    const revision = cached.revision;
+    cached.readRevision = revision;
+    const sources = await loadSourceEvidence(section);
+    if (cached.revision === revision) {
+      if (sources) cached.sources = sources;
+      cached.failed = !sources;
+    }
+  } while (cached.followUp);
+}
+function renderEvidenceRows(section, count, sources) {
+  const output = document.createDocumentFragment();
+  const indexed = new Map(sources.map((source) => [source.index, source]));
   const line = (text) => {
     const p = document.createElement("p");
     p.textContent = text;
-    root.append(p);
+    output.append(p);
   };
   const date = (value) => typeof value === "number" && value > 0 ? new Date(value * 1e3).toLocaleString() : "\u043D\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043D\u043E";
   const number = (value) => typeof value === "number" && Number.isFinite(value) ? String(value) : "\u043D\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043D\u043E";
   for (let index = 1; index <= count; index++) {
-    const source = sources?.find((source2) => source2.index === index);
+    const source = indexed.get(index);
     const evidence = source?.evidence;
     line(
       `\u0418\u0441\u0442\u043E\u0447\u043D\u0438\u043A ${index} \xB7 \u0418\u0441\u043F\u043E\u043B\u044C\u0437\u0443\u0435\u0442\u0441\u044F: ${source?.usedBy.join(", ") || section}`
@@ -3471,6 +3510,20 @@ function renderSourceEvidence(section, count, sources) {
   line(
     "\u0418\u043C\u043F\u043E\u0440\u0442 \u043D\u0435 \u043F\u0440\u043E\u0432\u0435\u0440\u044F\u0435\u0442 \u0441\u043E\u0435\u0434\u0438\u043D\u0435\u043D\u0438\u0435. \u041F\u0440\u043E\u043F\u0443\u0449\u0435\u043D\u043D\u044B\u0435 \u0437\u0430\u043F\u0438\u0441\u0438 \u043C\u043E\u0433\u0443\u0442 \u0432\u043A\u043B\u044E\u0447\u0430\u0442\u044C \u043D\u0435\u043A\u043E\u0440\u0440\u0435\u043A\u0442\u043D\u044B\u0435 \u0438 \u043D\u0435\u043F\u043E\u0434\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u0435\u043C\u044B\u0435 \u0444\u043E\u0440\u043C\u0430\u0442\u044B; \u043E\u0442\u0434\u0435\u043B\u044C\u043D\u0430\u044F \u0440\u0430\u0437\u0431\u0438\u0432\u043A\u0430 \u043D\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043D\u0430."
   );
+  return output;
+}
+function renderSourceEvidence(section, count) {
+  const root = document.createElement("details");
+  root.className = "fkp-source-evidence";
+  root.dataset.sourceEvidence = section;
+  const title = document.createElement("summary");
+  title.textContent = `\u0418\u0441\u0442\u043E\u0447\u043D\u0438\u043A\u0438 \u0438 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 \u0438\u043C\u043F\u043E\u0440\u0442\u0430 (${count})`;
+  const status = document.createElement("p");
+  status.setAttribute("role", "status");
+  const content = document.createElement("div");
+  const refresh = document.createElement("button");
+  refresh.type = "button";
+  refresh.textContent = _("Refresh source history");
   const assign = document.createElement("button");
   assign.type = "button";
   assign.textContent = "\u041D\u0430\u0437\u043D\u0430\u0447\u0438\u0442\u044C \u0442\u0440\u0430\u0444\u0438\u043A";
@@ -3478,24 +3531,123 @@ function renderSourceEvidence(section, count, sources) {
     "click",
     () => navigateToRule(assign, { kind: "edit", section, option: "domain" })
   );
-  root.append(assign);
+  root.append(title, status, content, refresh, assign);
+  let renderedSources;
+  function paint() {
+    if (!root.open) return;
+    const cached = historyBySection.get(section);
+    const text = cached?.pending ? _("Loading source history\u2026") : cached?.failed ? _("Source history unavailable.") : "";
+    const message = [
+      text,
+      text && cached?.sources ? _("Showing previous source history.") : ""
+    ].filter(Boolean).join(" ");
+    if (status.textContent !== message) status.textContent = message;
+    status.hidden = !status.textContent;
+    refresh.disabled = Boolean(cached?.pending);
+    if (cached?.sources && cached.sources !== renderedSources) {
+      renderedSources = cached.sources;
+      content.replaceChildren(
+        renderEvidenceRows(section, count, renderedSources)
+      );
+    }
+  }
+  async function refreshHistory(force = false) {
+    if (!root.open) return;
+    let cached = historyBySection.get(section);
+    if (!cached) {
+      cached = { revision: 0 };
+      historyBySection.set(section, cached);
+    }
+    const needsUpdate = cached.readRevision !== cached.revision;
+    if (cached.pending && needsUpdate) cached.followUp = true;
+    if (!cached.pending && (force || !cached.sources || cached.failed || needsUpdate)) {
+      const entry = cached;
+      cached.pending = readSourceHistory(section, entry).finally(() => {
+        entry.pending = void 0;
+      });
+    }
+    paint();
+    await cached.pending;
+    paint();
+  }
+  let wasOpen = false;
+  root.addEventListener("toggle", () => {
+    if (root.open === wasOpen) return;
+    wasOpen = root.open;
+    if (root.open) void refreshHistory(!restoredDisclosures.delete(root));
+  });
+  root.addEventListener(refreshEvent, () => void refreshHistory(true));
+  refresh.addEventListener("click", () => void refreshHistory(true));
   return root;
 }
 
 // src/forkop/tabs/dashboard/partials/renderSections.ts
 var localSearch = /* @__PURE__ */ new Map();
-function replaceSectionsPreservingSearch(container, nodes) {
-  const active = document.activeElement instanceof HTMLInputElement && container.contains(document.activeElement) ? document.activeElement : null;
-  const section = active?.dataset.nodeSearch;
-  const start = active?.selectionStart, end = active?.selectionEnd;
-  container.replaceChildren(...nodes);
-  if (section) {
+function disclosureKey(node) {
+  return node.dataset.sourceEvidence !== void 0 ? "sources" : "actions";
+}
+function controlKey(control) {
+  const row = control.closest("[data-outbound-row]")?.dataset.outboundRow;
+  const disclosure = control.closest("details");
+  const job = control.closest("[data-dashboard-job]")?.dataset.dashboardJob;
+  const identity = control.matches("[data-node-search]") ? "search" : control.matches("[data-latency-section]") ? "latency" : control.matches("[data-outbound-select]") ? "select" : control.matches("[data-dashboard-subscription]") ? "subscription" : control.matches("summary") ? "summary" : control.getAttribute("aria-label") || control.textContent?.trim();
+  return JSON.stringify([
+    row,
+    disclosure && disclosureKey(disclosure),
+    job,
+    identity
+  ]);
+}
+function replaceDashboardSections(container, nodes) {
+  const active = document.activeElement;
+  const ownedFocus = active instanceof HTMLElement && container.contains(active) ? active : null;
+  const activeSection = ownedFocus?.closest(
+    "[data-connection-section]"
+  )?.dataset.connectionSection;
+  const position = ownedFocus instanceof HTMLInputElement ? [ownedFocus.selectionStart, ownedFocus.selectionEnd] : void 0;
+  const retained = new Set(nodes);
+  for (const child of [...container.children]) {
+    if (retained.has(child)) continue;
+    const replacement = nodes.find(
+      (node) => node.dataset.connectionSection === child.dataset.connectionSection
+    );
+    if (replacement?.dataset.connectionSection) {
+      const open = new Set(
+        [...child.querySelectorAll("details[open]")].map(
+          disclosureKey
+        )
+      );
+      for (const disclosure of replacement.querySelectorAll(
+        "details"
+      )) {
+        if (!open.has(disclosureKey(disclosure))) continue;
+        if (disclosure.dataset.sourceEvidence !== void 0)
+          restoreSourceEvidenceDisclosure(disclosure);
+        else disclosure.open = true;
+      }
+      child.replaceWith(replacement);
+    } else child.remove();
+  }
+  nodes.forEach((node, index) => {
+    if (container.children[index] !== node)
+      container.insertBefore(node, container.children[index] || null);
+  });
+  if (ownedFocus && activeSection && document.activeElement !== ownedFocus) {
+    const section = nodes.find(
+      (node) => node.dataset.connectionSection === activeSection
+    );
+    const key = controlKey(ownedFocus);
     const replacement = [
-      ...container.querySelectorAll("[data-node-search]")
-    ].find((input2) => input2.dataset.nodeSearch === section);
-    replacement?.focus({ preventScroll: true });
-    if (replacement && start != null && end != null)
-      replacement.setSelectionRange(start, end);
+      ...section?.querySelectorAll("button, summary, input, a") || []
+    ].find(
+      (node) => controlKey(node) === key && !node.matches(":disabled") && !node.closest("[hidden]")
+    );
+    const fallback = section?.querySelector(".fkp-action-menu > summary") || section?.querySelector(
+      ".fkp_dashboard-page__outbound-section__title-section__title"
+    );
+    (replacement || fallback)?.focus({ preventScroll: true });
+    if (replacement instanceof HTMLInputElement && position?.[0] != null && position[1] != null)
+      replacement.setSelectionRange(position[0], position[1]);
   }
 }
 function renderFailedState() {
@@ -3644,16 +3796,25 @@ function renderSubscriptionUpdateAction(section, subscriptionUpdating, onUpdateS
       click: (event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (subscriptionUpdating) {
-          return;
-        }
         onUpdateSubscription(section);
       }
     },
-    subscriptionUpdating ? [renderLoaderCircleIcon24(), _("Update subscriptions")] : _("Update subscriptions")
+    [renderJobSpinner(subscriptionUpdating), _("Update subscriptions")]
   );
   button.setAttribute("data-dashboard-subscription", "");
   return button;
+}
+function renderJobSpinner(busy) {
+  const spinner = E(
+    "span",
+    {
+      class: "fkp-dashboard-job-spinner",
+      hidden: !busy
+    },
+    renderLoaderCircleIcon24()
+  );
+  spinner.setAttribute("aria-hidden", "true");
+  return spinner;
 }
 function getLatencyTestLabel(latencyProgress) {
   const total = Math.trunc(Number(latencyProgress?.total ?? 0));
@@ -3720,7 +3881,7 @@ function renderJobStatus(kind, onCheckJob) {
   node.setAttribute("data-dashboard-job", kind);
   return node;
 }
-function updateDashboardJobStatus(section, jobs, latencyFetching, subscriptionUpdating) {
+function updateDashboardJobStatus(section, jobs, latencyFetching, subscriptionUpdating, latencyProgress) {
   for (const kind of ["latency", "subscription"]) {
     const node = section.querySelector(
       `[data-dashboard-job="${kind}"]`
@@ -3734,8 +3895,23 @@ function updateDashboardJobStatus(section, jobs, latencyFetching, subscriptionUp
     const primary = section.querySelector(
       kind === "latency" ? "[data-latency-section]" : "[data-dashboard-subscription]"
     );
-    if (primary)
-      primary.disabled = recheck || (kind === "latency" ? latencyFetching : subscriptionUpdating);
+    const busy = kind === "latency" ? latencyFetching : subscriptionUpdating;
+    if (primary) {
+      primary.disabled = recheck || busy;
+      primary.setAttribute("aria-busy", String(busy));
+      primary.querySelector(".fkp-dashboard-job-spinner")?.toggleAttribute("hidden", !busy);
+      if (kind === "latency") {
+        const label = primary.querySelector(
+          ".dashboard-sections-grid-item-test-latency__label"
+        );
+        const value = getLatencyTestLabel(busy ? latencyProgress : void 0);
+        if (label && label.textContent !== value) label.textContent = value;
+      } else {
+        const menu = primary.closest("details");
+        if (menu && busy) menu.dataset.busy = "true";
+        else if (menu) delete menu.dataset.busy;
+      }
+    }
     node.hidden = !feedback;
     if (status.textContent !== message) status.textContent = message;
     check.hidden = !recheck;
@@ -3974,11 +4150,24 @@ function renderDefaultState({
         { class: "fkp_dashboard-page__outbound-section__title-section" },
         [
           E(
-            "div",
+            "h2",
             {
-              class: "fkp_dashboard-page__outbound-section__title-section__title"
+              class: "fkp_dashboard-page__outbound-section__title-section__title",
+              tabIndex: -1
             },
             section.displayName
+          ),
+          E("div", { class: "fkp-dashboard-jobs" }, [
+            renderJobStatus("latency", onCheckJob),
+            renderJobStatus("subscription", onCheckJob)
+          ]),
+          E(
+            "div",
+            {
+              class: "fkp_dashboard-page__outbound-grid fkp-dashboard-current",
+              hidden: !rows.some(({ outbound }) => outbound.selected)
+            },
+            rows.filter(({ outbound }) => outbound.selected).map(({ node }) => node)
           ),
           E(
             "div",
@@ -3997,33 +4186,40 @@ function renderDefaultState({
                   click: (event) => {
                     event.preventDefault();
                     event.stopPropagation();
-                    if (latencyFetching) {
-                      return;
-                    }
                     testLatency();
                   }
                 },
-                latencyFetching ? [
-                  renderLoaderCircleIcon24(),
+                [
+                  renderJobSpinner(latencyFetching),
                   E(
                     "span",
                     {
                       class: "dashboard-sections-grid-item-test-latency__label"
                     },
-                    getLatencyTestLabel(latencyProgress)
+                    getLatencyTestLabel(
+                      latencyFetching ? latencyProgress : void 0
+                    )
                   )
-                ] : E(
-                  "span",
-                  {
-                    class: "dashboard-sections-grid-item-test-latency__label"
-                  },
-                  _("Test latency")
-                )
+                ]
               ),
               createActionMenu(
                 "\u0415\u0449\u0451",
                 [
                   ...subscriptionUpdateAction ? [subscriptionUpdateAction] : [],
+                  E(
+                    "button",
+                    {
+                      type: "button",
+                      click: (event) => {
+                        const root = event.currentTarget;
+                        navigateToRule(root, {
+                          kind: "create",
+                          option: "subscription_url"
+                        });
+                      }
+                    },
+                    "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435"
+                  ),
                   E(
                     "button",
                     {
@@ -4063,19 +4259,16 @@ function renderDefaultState({
           )
         ]
       ),
-      renderJobStatus("latency", onCheckJob),
-      renderJobStatus("subscription", onCheckJob),
       searchControls,
       ...section.subscriptionSourceCount ? [
         renderSourceEvidence(
           section.sectionName,
-          section.subscriptionSourceCount,
-          section.sourceEvidence
+          section.subscriptionSourceCount
         )
       ] : [],
       E("div", { class: "fkp_dashboard-page__outbound-grid" }, [
         ...metadataNodes,
-        ...rows.map(({ node }) => node)
+        ...rows.filter(({ outbound }) => !outbound.selected).map(({ node }) => node)
       ])
     ]
   );
@@ -4083,7 +4276,8 @@ function renderDefaultState({
     result,
     jobFeedback,
     latencyFetching,
-    subscriptionUpdating
+    subscriptionUpdating,
+    latencyProgress
   );
   return result;
 }
@@ -5981,7 +6175,6 @@ async function getDashboardSections(options = {}) {
       if (isConnectionAction(sectionAction) && shouldUseProxyGroup(section)) {
         const subscriptionSourceCount = getSubscriptionSourceCount(section);
         const subscriptionEnabled = subscriptionSourceCount > 0;
-        const sourceEvidence = subscriptionEnabled ? await loadSourceEvidence(sectionName) : void 0;
         const dashboardCache = await readDashboardSectionCache(sectionName);
         const outboundMetadata = getOutboundMetadata(dashboardCache);
         const subscriptionMetadata = subscriptionEnabled ? getSubscriptionMetadata(
@@ -6010,7 +6203,6 @@ async function getDashboardSections(options = {}) {
           latencyTestCodes,
           proxyConfigType,
           subscriptionSourceCount,
-          sourceEvidence,
           subscriptionMetadata,
           outbounds
         };
@@ -6507,6 +6699,11 @@ var initialStore = {
       forkopStatus: ""
     }
   },
+  runtimeUiStateFreshness: {
+    lastConfirmedAt: null,
+    lastConfirmedService: null,
+    unavailable: false
+  },
   sectionsWidget: {
     loading: true,
     failed: false,
@@ -6779,6 +6976,65 @@ function normalizeSingBoxVariantFields(value) {
   };
 }
 
+// src/forkop/tabs/dashboard/jobSelection.ts
+var lastDashboardJob = {
+  latency: /* @__PURE__ */ new Map(),
+  subscription: /* @__PURE__ */ new Map()
+};
+function dashboardJobOrder(jobId, state) {
+  const timestamp = /^(\d+)-(\d+)$/.exec(jobId);
+  return {
+    jobId,
+    startedAt: timestamp ? Number(timestamp[1]) : state?.started_at ?? 0,
+    tick: Number(timestamp?.[2] ?? 0),
+    updatedAt: state?.updated_at ?? 0
+  };
+}
+function compareDashboardJobs(left, right) {
+  return left.startedAt - right.startedAt || left.tick - right.tick || left.updatedAt - right.updatedAt || left.jobId.localeCompare(right.jobId);
+}
+function rememberDashboardJob(kind, sectionName, order, local = false) {
+  const jobs = lastDashboardJob[kind];
+  const previous = jobs.get(sectionName);
+  if (previous?.order.jobId === order.jobId) {
+    if (compareDashboardJobs(order, previous.order) > 0)
+      jobs.set(sectionName, { order, local: previous.local || local });
+  } else {
+    jobs.set(sectionName, { order, local });
+  }
+}
+function isRelevantReportedJob(kind, section, order, state, feedback) {
+  if (feedback?.state === "starting") return false;
+  if (feedback?.jobId === order.jobId) {
+    return state.running === false || feedback.state === "running" || feedback.state === "checking";
+  }
+  const last = lastDashboardJob[kind].get(section);
+  if (last?.local && (feedback?.state === "checking" || feedback?.state === "running" || feedback?.state === "interrupted"))
+    return false;
+  const previous = last?.order ?? (feedback?.jobId ? dashboardJobOrder(feedback.jobId) : void 0);
+  return !previous || compareDashboardJobs(order, previous) > 0;
+}
+function selectDashboardJobs(kind, states, feedback) {
+  const latest = /* @__PURE__ */ new Map();
+  for (const state of states) {
+    if (!state.job_id || !state.section || typeof state.running !== "boolean")
+      continue;
+    const order = dashboardJobOrder(state.job_id, state);
+    if (!isRelevantReportedJob(
+      kind,
+      state.section,
+      order,
+      state,
+      feedback[state.section]?.[kind]
+    ))
+      continue;
+    const selected = latest.get(state.section);
+    if (!selected || compareDashboardJobs(order, selected.order) > 0)
+      latest.set(state.section, { order, state });
+  }
+  return latest;
+}
+
 // src/forkop/services/localActionOverlay.service.ts
 var componentActions = /* @__PURE__ */ new Set();
 var subscriptionSections = /* @__PURE__ */ new Set();
@@ -6821,9 +7077,6 @@ function getLocalActionOverlay() {
 // src/forkop/services/uiState.service.ts
 function isRunningAction(state) {
   return state.running === true;
-}
-function shouldRestoreDashboardJob(state, feedback) {
-  return isRunningAction(state) && !(state.job_id && feedback && state.job_id === feedback.jobId && (feedback.state === "done" || feedback.state === "failed" || feedback.state === "expired"));
 }
 function getEmptyUpdatesActions() {
   return {
@@ -6906,27 +7159,28 @@ function applyActionState(actions = {}) {
   const latencyProgressSections = {};
   const updatesActions = getEmptyUpdatesActions();
   const diagnosticsActions = getEmptyDiagnosticsActions();
-  for (const state of actions.subscription || []) {
-    if (state.section && shouldRestoreDashboardJob(
-      state,
-      current.sectionsWidget.jobFeedback[state.section]?.subscription
-    )) {
-      subscriptionUpdatingSections[state.section] = true;
-    }
+  const { jobFeedback } = current.sectionsWidget;
+  for (const [section, { state }] of selectDashboardJobs(
+    "subscription",
+    actions.subscription || [],
+    jobFeedback
+  )) {
+    if (state.running) subscriptionUpdatingSections[section] = true;
   }
-  for (const state of actions.latency || []) {
-    const feedback = current.sectionsWidget.jobFeedback[state.section]?.latency;
-    if (state.section && shouldRestoreDashboardJob(state, feedback)) {
-      latencyFetchingSections[state.section] = true;
-      const progress = normalizeLatencyProgress(state.progress);
-      const previous = currentLatencyProgressSections[state.section];
-      const olderProgress = feedback && state.job_id === feedback.jobId && previous?.total === progress?.total && (previous?.completed ?? 0) > (progress?.completed ?? 0);
-      if (progress && !olderProgress) {
-        latencyProgressSections[state.section] = progress;
-      } else if (previous) {
-        latencyProgressSections[state.section] = previous;
-      }
-    }
+  for (const [section, { state }] of selectDashboardJobs(
+    "latency",
+    actions.latency || [],
+    jobFeedback
+  )) {
+    if (!state.running) continue;
+    latencyFetchingSections[section] = true;
+    const progress = normalizeLatencyProgress(state.progress);
+    const previous = currentLatencyProgressSections[section];
+    const feedback = jobFeedback[section]?.latency;
+    const sameJob = !feedback?.jobId || feedback.jobId === state.job_id;
+    const olderProgress = sameJob && previous?.total === progress?.total && (previous?.completed ?? 0) > (progress?.completed ?? 0);
+    if (progress && !olderProgress) latencyProgressSections[section] = progress;
+    else if (previous && sameJob) latencyProgressSections[section] = previous;
   }
   for (const state of actions.component || []) {
     if (!isRunningAction(state)) {
@@ -7023,6 +7277,14 @@ function notifyRuntimeUiStateListeners(uiState) {
     }
   }
 }
+function markRuntimeStateUnavailable() {
+  store.set({
+    runtimeUiStateFreshness: {
+      ...store.get().runtimeUiStateFreshness,
+      unavailable: true
+    }
+  });
+}
 async function refreshRuntimeUiState({
   force = false
 } = {}) {
@@ -7039,15 +7301,25 @@ async function refreshRuntimeUiState({
   lastRuntimeUiStateRefreshAt = now;
   const promise = ForkopShellMethods.getUiState().then((response) => {
     if (!response.success) {
+      markRuntimeStateUnavailable();
       return void 0;
     }
     applyUiStateToStore(response.data);
     lastRuntimeUiState = response.data;
     runtimeStateHasRunningAction = hasRunningAction(response.data);
+    const { running, status } = response.data.service.forkop;
+    store.set({
+      runtimeUiStateFreshness: {
+        lastConfirmedAt: Date.now(),
+        lastConfirmedService: { running, status },
+        unavailable: false
+      }
+    });
     notifyRuntimeUiStateListeners(response.data);
     return response.data;
   }).catch((error) => {
     logger.error("[RUNTIME_UI_STATE]", "refresh failed", error);
+    markRuntimeStateUnavailable();
     return void 0;
   }).finally(() => {
     if (runtimeUiStateRefreshPromise === promise) {
@@ -7494,6 +7766,7 @@ function getSettledMethodResponse(scope, result) {
 }
 async function fetchServicesInfo() {
   const requestId = ++latestServicesInfoRequestId;
+  const previousUiState = getCachedRuntimeUiState();
   const uiState = await refreshRuntimeUiState({ force: true });
   if (requestId !== latestServicesInfoRequestId) {
     return;
@@ -7508,6 +7781,8 @@ async function fetchServicesInfo() {
   if (requestId !== latestServicesInfoRequestId) {
     return;
   }
+  const newerUiState = getCachedRuntimeUiState();
+  if (newerUiState !== previousUiState) return newerUiState;
   const forkop = getSettledMethodResponse("getStatus", forkopResult);
   const singbox = getSettledMethodResponse("getSingBoxStatus", singboxResult);
   const previousData = store.get().servicesInfoWidget.data;
@@ -7556,11 +7831,12 @@ function getServiceAvailability({
 // src/forkop/tabs/dashboard/initController.ts
 var SECTIONS_REFRESH_INTERVAL_MS = 1e4;
 var TELEMETRY_RPC_POLL_INTERVAL_MS = 3e3;
+var TELEMETRY_SOCKET_IDLE_MS = 5e3;
 var telemetryPollTimer = null;
 var telemetryPolling = false;
+var stopDirectTelemetry = null;
 var previousTelemetry = null;
-var LATENCY_TEST_BUTTON_CLASS = "dashboard-sections-grid-item-test-latency";
-var LATENCY_TEST_BUTTON_LABEL_CLASS = "dashboard-sections-grid-item-test-latency__label";
+var renderedSectionState = /* @__PURE__ */ new WeakMap();
 var sectionsRefreshTimer = null;
 var sectionsRefreshPromise = null;
 var sectionsRefreshQueued = false;
@@ -7579,6 +7855,10 @@ var handledJobs = {
   subscription: /* @__PURE__ */ new Set()
 };
 if (typeof window !== "undefined") {
+  window.addEventListener(
+    "forkop:configuration-changed",
+    () => invalidateSourceEvidence()
+  );
   window.addEventListener("pagehide", () => {
     pageUnloading = true;
   });
@@ -7736,32 +8016,6 @@ function setLatencyFetching(sectionName, fetching, local = false, progress) {
     }
   });
 }
-var lastDashboardJob = {
-  latency: /* @__PURE__ */ new Map(),
-  subscription: /* @__PURE__ */ new Map()
-};
-function dashboardJobOrder(jobId, state) {
-  const timestamp = /^(\d+)-(\d+)$/.exec(jobId);
-  return {
-    jobId,
-    startedAt: timestamp ? Number(timestamp[1]) : state?.started_at ?? 0,
-    tick: Number(timestamp?.[2] ?? 0),
-    updatedAt: state?.updated_at ?? 0
-  };
-}
-function compareDashboardJobs(left, right) {
-  return left.startedAt - right.startedAt || left.tick - right.tick || left.updatedAt - right.updatedAt || left.jobId.localeCompare(right.jobId);
-}
-function rememberDashboardJob(kind, sectionName, order, local = false) {
-  const jobs = lastDashboardJob[kind];
-  const previous = jobs.get(sectionName);
-  if (previous?.order.jobId === order.jobId) {
-    if (compareDashboardJobs(order, previous.order) > 0)
-      jobs.set(sectionName, { order, local: previous.local || local });
-  } else {
-    jobs.set(sectionName, { order, local });
-  }
-}
 function setJobFeedback(kind, sectionName, feedback) {
   const sectionsWidget = store.get().sectionsWidget;
   const current = sectionsWidget.jobFeedback[sectionName]?.[kind];
@@ -7824,7 +8078,10 @@ function finishDashboardJob(kind, sectionName, jobId, state) {
     else showToast(_("Failed to update subscriptions"), "error");
   }
   if (done || kind === "latency") void fetchDashboardSections({ force: true });
-  if (done && kind === "subscription") void fetchServicesInfo();
+  if (kind === "subscription") {
+    invalidateSourceEvidence(sectionName);
+    if (done) void fetchServicesInfo();
+  }
 }
 async function followDashboardJob(kind, sectionName, jobId, reported) {
   if (handledJobs[kind].has(jobId)) return;
@@ -7878,34 +8135,21 @@ async function followDashboardJob(kind, sectionName, jobId, reported) {
     followedJobs[kind].delete(jobId);
   }
 }
-function isRelevantReportedJob(kind, section, order, state) {
-  const feedback = store.get().sectionsWidget.jobFeedback[section]?.[kind];
-  if (feedback?.state === "starting") return false;
-  if (feedback?.jobId === order.jobId)
-    return feedback.state !== "interrupted" || state.running === false;
-  const last = lastDashboardJob[kind].get(section);
-  if (last?.local && (feedback?.state === "checking" || feedback?.state === "running" || feedback?.state === "interrupted"))
-    return false;
-  return !last || compareDashboardJobs(order, last.order) > 0;
-}
 function followDashboardActionsFromUiState(uiState) {
+  const { jobFeedback } = store.get().sectionsWidget;
   for (const kind of ["subscription", "latency"]) {
-    const latest = /* @__PURE__ */ new Map();
-    for (const state of uiState.actions[kind] || []) {
-      if (!state.job_id || handledJobs[kind].has(state.job_id)) continue;
-      if (state.section) {
-        const order = dashboardJobOrder(state.job_id, state);
-        if (!isRelevantReportedJob(kind, state.section, order, state)) continue;
-        const current = latest.get(state.section);
-        if (!current || compareDashboardJobs(order, current.order) > 0)
-          latest.set(state.section, { order, state });
-      } else if (state.running === false) {
+    const states = uiState.actions[kind] || [];
+    for (const [
+      section,
+      { order, state }
+    ] of selectDashboardJobs(kind, states, jobFeedback))
+      void followDashboardJob(kind, section, order.jobId, state);
+    for (const state of states) {
+      if (!state.section && state.running === false && state.job_id && !handledJobs[kind].has(state.job_id)) {
         handledJobs[kind].add(state.job_id);
         void ForkopShellMethods.uiActionAck(kind, state.job_id);
       }
     }
-    for (const [section, { order, state }] of latest)
-      void followDashboardJob(kind, section, order.jobId, state);
   }
 }
 function startActionStateWatcher() {
@@ -7927,6 +8171,9 @@ function stopActionStateWatcher() {
 }
 function applyBandwidth(data) {
   store.set({ bandwidthWidget: { loading: false, failed: false, data } });
+}
+function validTelemetryValue(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 function applyConnectionsSnapshot(snapshot) {
   store.set({
@@ -7965,7 +8212,7 @@ async function pollTelemetrySnapshot(dataUpdatesId) {
       throw new Error("failed to fetch controller telemetry");
     }
     const snapshot = response.data;
-    if (!Number.isFinite(snapshot.downloadTotal) || snapshot.downloadTotal < 0 || !Number.isFinite(snapshot.uploadTotal) || snapshot.uploadTotal < 0) {
+    if (!validTelemetryValue(snapshot.downloadTotal) || !validTelemetryValue(snapshot.uploadTotal)) {
       throw new Error("invalid controller traffic counters");
     }
     const time = performance.now();
@@ -8036,68 +8283,61 @@ async function connectToClashSockets(dataUpdatesId) {
     return;
   }
   const clashApiSecret = encodeURIComponent(settings?.yacd_secret_key || "");
-  socket.subscribe(
-    `${getClashWsUrl()}/traffic?token=${clashApiSecret}`,
-    (msg) => {
-      if (dataUpdatesId !== dashboardDataUpdatesId || getDashboardServiceAvailability() === "stopped") {
+  const unsubscribe = [];
+  const isCurrent = () => stopDirectTelemetry === stop && canUpdateTelemetry(dataUpdatesId);
+  const stop = () => {
+    if (stopDirectTelemetry === stop) stopDirectTelemetry = null;
+    for (const dispose of unsubscribe.splice(0)) dispose();
+  };
+  const useRpc = () => {
+    if (!isCurrent()) return;
+    stop();
+    startTelemetryPolling(dataUpdatesId);
+  };
+  stopDirectTelemetry = stop;
+  function watch(path, apply) {
+    if (!isCurrent()) return;
+    const url = `${getClashWsUrl()}/${path}?token=${clashApiSecret}`;
+    let timer;
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(useRpc, TELEMETRY_SOCKET_IDLE_MS);
+    };
+    const receive = (message) => {
+      if (!isCurrent()) return;
+      let frame;
+      try {
+        frame = JSON.parse(message);
+      } catch {
         return;
       }
-      const parsedMsg = JSON.parse(msg);
-      applyBandwidth({ up: parsedMsg.up, down: parsedMsg.down });
-    },
-    (_err) => {
-      if (dataUpdatesId !== dashboardDataUpdatesId || getDashboardServiceAvailability() === "stopped") {
-        return;
-      }
-      logger.error(
-        "[DASHBOARD]",
-        "connectToClashSockets - traffic: failed to connect to",
-        getClashWsUrl()
-      );
-      store.set({
-        bandwidthWidget: {
-          loading: false,
-          failed: true,
-          data: { up: 0, down: 0 }
-        }
-      });
-    }
-  );
-  socket.subscribe(
-    `${getClashWsUrl()}/connections?token=${clashApiSecret}`,
-    (msg) => {
-      if (dataUpdatesId !== dashboardDataUpdatesId || getDashboardServiceAvailability() === "stopped") {
-        return;
-      }
-      const parsedMsg = JSON.parse(msg);
-      applyConnectionsSnapshot(parsedMsg);
-    },
-    (_err) => {
-      if (dataUpdatesId !== dashboardDataUpdatesId || getDashboardServiceAvailability() === "stopped") {
-        return;
-      }
-      logger.error(
-        "[DASHBOARD]",
-        "connectToClashSockets - connections: failed to connect to",
-        getClashWsUrl()
-      );
-      store.set({
-        trafficTotalWidget: {
-          loading: false,
-          failed: true,
-          data: { downloadTotal: 0, uploadTotal: 0 }
-        },
-        systemInfoWidget: {
-          loading: false,
-          failed: true,
-          data: {
-            connections: 0,
-            memory: 0
-          }
-        }
-      });
-    }
-  );
+      if (frame && typeof frame === "object" && apply(frame) && isCurrent())
+        arm();
+    };
+    unsubscribe.push(() => {
+      clearTimeout(timer);
+      socket.unsubscribe(url, receive, useRpc);
+    });
+    arm();
+    socket.subscribe(url, receive, useRpc);
+  }
+  watch("traffic", ({ up, down }) => {
+    if (!validTelemetryValue(up) || !validTelemetryValue(down)) return false;
+    applyBandwidth({ up, down });
+    return true;
+  });
+  watch("connections", (frame) => {
+    const { downloadTotal, uploadTotal, connections, memory } = frame;
+    if (!validTelemetryValue(downloadTotal) || !validTelemetryValue(uploadTotal) || connections !== null && !Array.isArray(connections) || !validTelemetryValue(memory))
+      return false;
+    applyConnectionsSnapshot({
+      downloadTotal,
+      uploadTotal,
+      connections: connections ?? [],
+      memory
+    });
+    return true;
+  });
 }
 function getDashboardServiceAvailability() {
   const service = store.get().servicesInfoWidget;
@@ -8120,7 +8360,7 @@ function stopDashboardDataUpdates() {
     sectionsRefreshTimer = null;
   }
   sectionsRefreshQueued = false;
-  socket.resetAll();
+  stopDirectTelemetry?.();
 }
 function startDashboardDataUpdates() {
   if (dashboardDataUpdatesStarted || !dashboardMounted || getDashboardServiceAvailability() === "stopped") {
@@ -8712,60 +8952,40 @@ function shallowRecordEqual(left, right) {
   }
   return leftKeys.every((key) => left[key] === right[key]);
 }
-function canUpdateLatencyProgressInline(prev, next) {
+function canUpdateSectionsInline(prev, next) {
   return prev.loading === next.loading && prev.failed === next.failed && prev.stale === next.stale && prev.data === next.data && shallowRecordEqual(
-    prev.latencyFetchingSections,
-    next.latencyFetchingSections
-  ) && shallowRecordEqual(
-    prev.subscriptionUpdatingSections,
-    next.subscriptionUpdatingSections
-  ) && shallowRecordEqual(
     prev.selectorSwitchingSections,
     next.selectorSwitchingSections
   );
 }
-function findLatencyTestButton(container, sectionName) {
-  return Array.from(
-    container.querySelectorAll(
-      `.${LATENCY_TEST_BUTTON_CLASS}`
-    )
-  ).find((button) => button.dataset.latencySection === sectionName);
+function sectionJobStatus(section, widget) {
+  return {
+    jobFeedback: widget.jobFeedback[section],
+    latencyFetching: Boolean(widget.latencyFetchingSections[section]),
+    subscriptionUpdating: Boolean(widget.subscriptionUpdatingSections[section]),
+    latencyProgress: widget.latencyProgressSections[section]
+  };
 }
-function updateLatencyProgressInline(sectionsWidget) {
-  const container = document.getElementById("dashboard-sections-grid");
-  if (!container) {
-    return false;
-  }
-  const sectionNodes = Array.from(
-    container.querySelectorAll("[data-connection-section]")
+function updateSectionStatus(node, section, widget) {
+  const state = sectionJobStatus(section, widget);
+  updateDashboardJobStatus(
+    node,
+    state.jobFeedback,
+    state.latencyFetching,
+    state.subscriptionUpdating,
+    state.latencyProgress
   );
-  for (const section of sectionsWidget.data) {
-    const node = sectionNodes.find(
-      (item) => item.dataset.connectionSection === section.sectionName
-    );
-    if (!node) return false;
-    updateDashboardJobStatus(
-      node,
-      sectionsWidget.jobFeedback[section.sectionName],
-      Boolean(sectionsWidget.latencyFetchingSections[section.sectionName]),
-      Boolean(sectionsWidget.subscriptionUpdatingSections[section.sectionName])
-    );
-    if (!sectionsWidget.latencyFetchingSections[section.sectionName]) {
-      continue;
-    }
-    const button = findLatencyTestButton(node, section.sectionName);
-    const label = button?.querySelector(
-      `.${LATENCY_TEST_BUTTON_LABEL_CLASS}`
-    );
-    if (!label) {
-      return false;
-    }
-    const text = getLatencyTestLabel(
-      sectionsWidget.latencyProgressSections[section.sectionName]
-    );
-    if (label.textContent !== text) {
-      label.textContent = text;
-    }
+}
+function updateSectionStatusesInline(widget) {
+  const container = document.getElementById("dashboard-sections-grid");
+  if (!container) return false;
+  const sectionNodes = container.querySelectorAll(
+    "[data-connection-section]"
+  );
+  if (sectionNodes.length !== widget.data.length) return false;
+  for (const node of sectionNodes) {
+    const section = node.dataset.connectionSection;
+    if (section) updateSectionStatus(node, section, widget);
   }
   return true;
 }
@@ -8815,25 +9035,33 @@ async function renderSectionsWidget() {
       container.replaceChildren(renderedWidget);
     });
   }
-  const renderedWidgets = sectionsWidget.data.map(
-    (section) => renderSections({
+  const previousNodes = new Map(
+    [
+      ...container.querySelectorAll(
+        ":scope > [data-connection-section]"
+      )
+    ].map((node) => [node.dataset.connectionSection, node])
+  );
+  const renderedWidgets = sectionsWidget.data.map((section) => {
+    const name = section.sectionName;
+    const selectorSwitchingTag = sectionsWidget.selectorSwitchingSections[name];
+    const model = JSON.stringify([section, selectorSwitchingTag]);
+    const previous = previousNodes.get(name);
+    if (previous && renderedSectionState.get(previous) === model) {
+      updateSectionStatus(previous, name, sectionsWidget);
+      return previous;
+    }
+    const node = renderSections({
       loading: sectionsWidget.loading,
       failed: sectionsWidget.failed,
       section,
-      latencyFetching: Boolean(
-        sectionsWidget.latencyFetchingSections[section.sectionName]
-      ),
-      latencyProgress: sectionsWidget.latencyProgressSections[section.sectionName],
-      subscriptionUpdating: Boolean(
-        sectionsWidget.subscriptionUpdatingSections[section.sectionName]
-      ),
-      jobFeedback: sectionsWidget.jobFeedback[section.sectionName],
+      ...sectionJobStatus(name, sectionsWidget),
       onCheckJob: (kind) => {
         const feedback = store.get().sectionsWidget.jobFeedback[section.sectionName]?.[kind];
         if (feedback?.state === "interrupted" && feedback.jobId)
           void followDashboardJob(kind, section.sectionName, feedback.jobId);
       },
-      selectorSwitchingTag: sectionsWidget.selectorSwitchingSections[section.sectionName],
+      selectorSwitchingTag,
       onTestLatency: (tag) => {
         if (section.withTagSelect) {
           if (Array.isArray(tag)) {
@@ -8867,10 +9095,12 @@ async function renderSectionsWidget() {
       onUpdateSubscription: (section2) => {
         void handleUpdateSubscription(section2);
       }
-    })
-  );
+    });
+    renderedSectionState.set(node, model);
+    return node;
+  });
   return preserveScrollForPage(() => {
-    replaceSectionsPreservingSearch(
+    replaceDashboardSections(
       container,
       renderedWidgets.length ? renderedWidgets : [
         E(
@@ -9016,10 +9246,7 @@ async function renderServicesInfoWidget() {
 }
 async function onStoreUpdate(next, prev, diff) {
   if (diff.sectionsWidget) {
-    const inlineUpdated = canUpdateLatencyProgressInline(
-      prev.sectionsWidget,
-      next.sectionsWidget
-    ) && updateLatencyProgressInline(next.sectionsWidget);
+    const inlineUpdated = canUpdateSectionsInline(prev.sectionsWidget, next.sectionsWidget) && updateSectionStatusesInline(next.sectionsWidget);
     if (!inlineUpdated) {
       renderSectionsWidget();
     }
@@ -9263,6 +9490,32 @@ var styles = `
     font-weight: 700;
     min-width: 0;
     overflow-wrap: anywhere;
+}
+
+.fkp-workspace .fkp_dashboard-page .fkp_dashboard-page__outbound-section__title-section {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    grid-template-areas:"title actions" "jobs jobs" "current current";
+}
+.fkp-workspace .fkp_dashboard-page__outbound-section__title-section__title {
+    grid-area:title;
+    margin:0;
+    font-style:normal;
+}
+.fkp-workspace .fkp-dashboard-jobs { grid-area:jobs; min-width:0; }
+.fkp-workspace .fkp-dashboard-jobs:not(:has([data-dashboard-job]:not([hidden]))) { display:none; }
+.fkp-workspace .fkp-dashboard-current { grid-area:current; margin:0; min-width:0; }
+.fkp-workspace .fkp_dashboard-page__outbound-section__title-section__actions { grid-area:actions; }
+.fkp_dashboard-page .fkp-dashboard-job-spinner:not([hidden]) { display:inline-flex; }
+.fkp_dashboard-page .fkp-dashboard-job-spinner[hidden] { display:none; }
+@media (max-width: 720px) {
+    .fkp-workspace .fkp_dashboard-page .fkp_dashboard-page__outbound-section__title-section {
+        grid-template-columns:minmax(0,1fr);
+        grid-template-areas:"title" "jobs" "current" "actions";
+    }
+    .fkp-workspace .fkp_dashboard-page .fkp_dashboard-page__outbound-section__title-section__actions {
+        justify-content:flex-start;
+    }
 }
 
 .fkp_dashboard-page__outbound-section__title-section__actions {
@@ -12745,7 +12998,10 @@ var diagnosticLifecycleRegistered = false;
 var diagnosticControllerInitialized = false;
 var diagnosticMounted = false;
 var diagnosticMountId = 0;
-var diagnosticCompletedWhileHidden = false;
+var diagnosticRevision = 0;
+var diagnosticSnapshot;
+var lastDiagnosticRuntimeRunning;
+var completedDiagnosticServiceJobs = /* @__PURE__ */ new Set();
 var servicesInfoStateUnsubscribe = null;
 var servicesInfoRefreshPromise = null;
 var followedServiceActionJobs = /* @__PURE__ */ new Set();
@@ -12772,6 +13028,26 @@ function resetDiagnosticsChecks() {
   store.set({
     diagnosticsChecks: getNotRunningDiagnosticsChecks()
   });
+}
+function invalidateDiagnosticSnapshot() {
+  diagnosticRevision++;
+  if (diagnosticMounted) renderDiagnosticSnapshot();
+}
+function observeCompletedServiceJob(state) {
+  const jobId = state.job_id;
+  if (state.running !== false || state.success !== true || !jobId || completedDiagnosticServiceJobs.has(jobId))
+    return;
+  completedDiagnosticServiceJobs.add(jobId);
+  invalidateDiagnosticSnapshot();
+}
+function observeDiagnosticRuntime(uiState) {
+  const running = uiState.service.forkop.running;
+  if (running === 0 || running === 1) {
+    if (lastDiagnosticRuntimeRunning !== void 0 && running !== lastDiagnosticRuntimeRunning)
+      invalidateDiagnosticSnapshot();
+    lastDiagnosticRuntimeRunning = running;
+  }
+  (uiState.actions.service || []).forEach(observeCompletedServiceJob);
 }
 function setDiagnosticActionLoading(action, loading2, local = false) {
   if (local || !loading2) {
@@ -12892,6 +13168,7 @@ async function followServiceAction({
       throw new Error("Service action terminal state was not reported");
     }
     terminal = true;
+    observeCompletedServiceJob({ ...state, job_id: jobId });
     if (!state.success) {
       logger.error("[DIAGNOSTIC]", "Service action failed", state.message);
       showToast(_("Service action failed"), "error");
@@ -12916,9 +13193,6 @@ async function followServiceAction({
       handledServiceActionJobs.add(jobId);
       unconfirmedServiceActionJobs.delete(jobId);
       void ForkopShellMethods.uiActionAck("service", jobId);
-      if (!store.get().diagnosticsRunAction.loading) {
-        resetDiagnosticsChecks();
-      }
       await refreshDiagnosticServicesInfo({ force: true, allowInactive: true });
     }
     followedServiceActionJobs.delete(jobId);
@@ -12940,7 +13214,7 @@ function followServiceActionsFromUiState(uiState) {
 }
 async function fetchSystemInfo() {
   const systemInfo = await ensureSystemInfo();
-  if (store.get().diagnosticsRunAction.loading) {
+  if (store.get().diagnosticsRunAction.loading || diagnosticSnapshot) {
     return;
   }
   store.set({
@@ -12986,7 +13260,7 @@ async function fetchDiagnosticsProviderInfo({
         diagnosticsSystemInfo: nextSystemInfo2
       };
       if (shouldResetDiagnosticsChecks({
-        resetChecks,
+        resetChecks: resetChecks && !diagnosticSnapshot,
         diagnosticsRunLoading: store.get().diagnosticsRunAction.loading
       })) {
         nextState2.diagnosticsChecks = getDiagnosticsChecks(
@@ -13048,7 +13322,7 @@ async function fetchDiagnosticsProviderInfo({
       diagnosticsSystemInfo: nextSystemInfo
     };
     if (shouldResetDiagnosticsChecks({
-      resetChecks,
+      resetChecks: resetChecks && !diagnosticSnapshot,
       diagnosticsRunLoading: store.get().diagnosticsRunAction.loading
     })) {
       nextState.diagnosticsChecks = getDiagnosticsChecks(
@@ -13071,6 +13345,26 @@ async function fetchDiagnosticsProviderInfo({
     }
   }
 }
+function renderDiagnosticSnapshot() {
+  const container = document.getElementById("fkp_diagnostic-page-checks");
+  if (!container) return;
+  const existing = container.querySelector(
+    "[data-diagnostic-snapshot]"
+  );
+  if (!diagnosticSnapshot) {
+    existing?.remove();
+    return;
+  }
+  const marker = existing || document.createElement("p");
+  marker.className = "fkp-next-help";
+  marker.dataset.diagnosticSnapshot = "";
+  marker.setAttribute("role", "status");
+  const completedAt = new Date(diagnosticSnapshot.completedAt).toLocaleString();
+  const date = _("Diagnostics completed at %s").replace("%s", completedAt);
+  const text = diagnosticSnapshot.revision === diagnosticRevision ? date : `${date}. ${_("Configuration or service state changed since these checks began. Run diagnostics again.")}`;
+  if (marker.textContent !== text) marker.textContent = text;
+  if (!existing) container.prepend(marker);
+}
 function renderDiagnosticsChecks() {
   logger.debug("[DIAGNOSTIC]", "renderDiagnosticsChecks");
   const diagnosticsChecks = [...store.get().diagnosticsChecks].sort(
@@ -13082,6 +13376,7 @@ function renderDiagnosticsChecks() {
   );
   return preserveScrollForPage(() => {
     container.replaceChildren(...renderedDiagnosticsChecks);
+    renderDiagnosticSnapshot();
   });
 }
 function renderDiagnosticRunActionWidget() {
@@ -13475,6 +13770,8 @@ async function runChecks({ resume } = {}) {
   }
   let providerOptions = resume?.providerOptions ?? getDiagnosticsProviderOptions();
   let nextRunnerIndex = resume?.nextRunnerIndex ?? 0;
+  const runRevision = diagnosticRevision;
+  diagnosticSnapshot = void 0;
   store.set({
     diagnosticsRunAction: { loading: true },
     diagnosticsChecks: resume?.diagnosticsChecks ?? getLoadingDiagnosticsChecks(providerOptions).diagnosticsChecks
@@ -13522,14 +13819,13 @@ async function runChecks({ resume } = {}) {
         nextRunnerIndex: index + 1
       });
     }
+    diagnosticSnapshot = { completedAt: Date.now(), revision: runRevision };
   } catch (e) {
     logger.error("[DIAGNOSTIC]", "runChecks - e", e);
   } finally {
     clearPersistedDiagnosticRun();
     store.set({ diagnosticsRunAction: { loading: false } });
-    if (!diagnosticMounted) {
-      diagnosticCompletedWhileHidden = true;
-    }
+    if (diagnosticMounted) renderDiagnosticSnapshot();
   }
 }
 async function loadInitialDiagnosticData() {
@@ -13555,11 +13851,7 @@ function restorePersistedDiagnosticRun() {
   return true;
 }
 async function onPageMount2() {
-  const preserveHiddenResult = diagnosticCompletedWhileHidden;
-  onPageUnmount2({
-    preserveCompletedResult: preserveHiddenResult,
-    preservePersistedRun: true
-  });
+  onPageUnmount2();
   diagnosticMounted = true;
   diagnosticMountId += 1;
   const mountId = diagnosticMountId;
@@ -13573,11 +13865,8 @@ async function onPageMount2() {
       void refreshDiagnosticServicesInfo({ force: true });
     }
   }
-  const restoredPersistedRun = !preserveHiddenResult && restorePersistedDiagnosticRun();
-  if (preserveHiddenResult) {
-    diagnosticCompletedWhileHidden = false;
-  } else if (!restoredPersistedRun && !store.get().diagnosticsRunAction.loading) {
-    store.reset(["diagnosticsRunAction"]);
+  const restoredPersistedRun = !diagnosticSnapshot && !store.get().diagnosticsRunAction.loading && restorePersistedDiagnosticRun();
+  if (!diagnosticSnapshot && !store.get().diagnosticsRunAction.loading) {
     resetDiagnosticsChecks();
   }
   store.subscribe(onStoreUpdate2);
@@ -13590,33 +13879,27 @@ async function onPageMount2() {
   if (hasRuntimeSnapshot) {
     void refreshRuntimeUiState({ force: true });
   }
-  if (!preserveHiddenResult && !restoredPersistedRun) {
+  if (!restoredPersistedRun) {
     void loadInitialDiagnosticData();
   }
 }
-function onPageUnmount2({
-  preserveCompletedResult = false,
-  preservePersistedRun = false
-} = {}) {
+function onPageUnmount2() {
   diagnosticMounted = false;
   diagnosticMountId += 1;
   stopServiceActionStateWatcher();
   servicesInfoRefreshPromise = null;
   store.unsubscribe(onStoreUpdate2);
-  if (!preserveCompletedResult && !store.get().diagnosticsRunAction.loading) {
-    if (!preservePersistedRun) {
-      clearPersistedDiagnosticRun();
-    }
-    store.reset(["diagnosticsRunAction"]);
-    resetDiagnosticsChecks();
-    diagnosticCompletedWhileHidden = false;
-  }
 }
 function registerLifecycleListeners2() {
   if (diagnosticLifecycleRegistered) {
     return;
   }
   diagnosticLifecycleRegistered = true;
+  window.addEventListener(
+    "forkop:configuration-changed",
+    invalidateDiagnosticSnapshot
+  );
+  subscribeRuntimeUiState(observeDiagnosticRuntime);
   store.subscribe((next, prev, diff) => {
     if (diff.tabService && next.tabService.current !== prev.tabService.current) {
       logger.debug(
@@ -14031,7 +14314,7 @@ function normalizeConnectionsPayload(value) {
   }
   return value;
 }
-var RENDER_INTERVAL_MS = 500;
+var AGE_UPDATE_INTERVAL_MS = 1e3;
 var CONNECTIONS_RPC_POLL_INTERVAL_MS = 1500;
 var CONNECTIONS_SOCKET_IDLE_MS = 5e3;
 var CLOSED_CONNECTION_LIMIT = 300;
@@ -14042,7 +14325,7 @@ var monitoringMountId = 0;
 var monitoringLifecycleRegistered = false;
 var monitoringControllerInitialized = false;
 var serviceStateUnsubscribe = null;
-var renderTimer = null;
+var ageTimer = null;
 var connectionsPollTimer = null;
 var connectionsSocketTimer = null;
 var connectionsSocketUrl = "";
@@ -14189,9 +14472,9 @@ function formatDuration(ms) {
   }
   return `${minutes}:${pad(seconds)}`;
 }
-function formatConnectionDuration(connection) {
+function formatConnectionDuration(connection, now = Date.now()) {
   const startedAt = parseStartedAt(connection);
-  const finishedAt = connection.closedAt || monitoringPausedAt || Date.now();
+  const finishedAt = connection.closedAt || monitoringPausedAt || now;
   return formatDuration(finishedAt - startedAt);
 }
 function formatBytes2(value) {
@@ -14577,54 +14860,104 @@ function renderTableCell(label, children) {
   cell.setAttribute("data-label", label);
   return cell;
 }
+function getConnectionRowValues(connection) {
+  return {
+    host: getTargetCellParts(connection).primary,
+    network: getNetwork(connection),
+    route: getRoute(connection),
+    download: formatBytes2(connection.download),
+    upload: formatBytes2(connection.upload),
+    source: getSourceCellParts(connection)
+  };
+}
 function renderConnectionRow(connection) {
-  const target = getTargetCellParts(connection);
-  const source = getSourceCellParts(connection);
+  const values = getConnectionRowValues(connection);
+  const host = renderValue(values.host);
+  const network = renderValue(values.network, "fkp_monitoring-page__network");
+  const route = renderValue(values.route, "fkp_monitoring-page__route");
+  const age = renderValue(formatConnectionDuration(connection));
+  const download = renderValue(values.download);
+  const upload = renderValue(values.upload);
+  const sourceCell = renderTableCell(_("Source"), [
+    renderSourceValue(values.source)
+  ]);
   const isClosing = closingConnectionIds.has(connection.id);
   const cells = [
-    renderTableCell(_("Host"), [renderValue(target.primary)]),
-    renderTableCell(_("Type"), [
-      renderValue(getNetwork(connection), "fkp_monitoring-page__network")
-    ]),
-    renderTableCell(_("Route"), [
-      renderValue(getRoute(connection), "fkp_monitoring-page__route")
-    ]),
-    renderTableCell(_("Time"), [
-      renderValue(formatConnectionDuration(connection))
-    ]),
-    renderTableCell(_("Downloaded"), [
-      renderValue(formatBytes2(connection.download))
-    ]),
-    renderTableCell(_("Uploaded"), [
-      renderValue(formatBytes2(connection.upload))
-    ]),
-    renderTableCell(_("Source"), [renderSourceValue(source)])
+    renderTableCell(_("Host"), [host]),
+    renderTableCell(_("Type"), [network]),
+    renderTableCell(_("Route"), [route]),
+    renderTableCell(_("Time"), [age]),
+    renderTableCell(_("Downloaded"), [download]),
+    renderTableCell(_("Uploaded"), [upload]),
+    sourceCell
   ];
+  let closeButton = null;
   if (activeTab === "active") {
-    cells.push(
-      renderTableCell(_("Close"), [
-        E(
-          "button",
-          {
-            class: "btn cbi-button fkp_monitoring-page__row-action",
-            title: _("Close connection"),
-            "aria-label": _("Close connection"),
-            type: "button",
-            value: connection.id,
-            ...isClosing || failed ? { disabled: true } : {}
-          },
-          [renderXIcon24()]
-        )
-      ])
+    closeButton = E(
+      "button",
+      {
+        class: "btn cbi-button fkp_monitoring-page__row-action",
+        title: _("Close connection"),
+        "aria-label": _("Close connection"),
+        type: "button",
+        value: connection.id,
+        ...isClosing || failed ? { disabled: true } : {}
+      },
+      [renderXIcon24()]
     );
+    cells.push(renderTableCell(_("Close"), [closeButton]));
   }
-  return E(
+  const element = E(
     "tr",
     {
       class: isClosing ? "fkp_monitoring-page__row--closing" : ""
     },
     cells
   );
+  return {
+    element,
+    host,
+    network,
+    route,
+    age,
+    download,
+    upload,
+    sourceCell,
+    source: values.source,
+    closedAt: connection.closedAt,
+    closeButton
+  };
+}
+function updateValue(element, value) {
+  const text = value || "-";
+  if (element.dataset.copyValue === text) return;
+  if (element.firstChild instanceof Text) element.firstChild.data = text;
+  else element.textContent = text;
+  element.title = text;
+  element.dataset.copyValue = text;
+}
+function patchConnectionRow(row, connection) {
+  const values = getConnectionRowValues(connection);
+  updateValue(row.host, values.host);
+  updateValue(row.network, values.network);
+  updateValue(row.route, values.route);
+  updateValue(row.download, values.download);
+  updateValue(row.upload, values.upload);
+  if (row.source.primary !== values.source.primary || row.source.ip !== values.source.ip || row.source.copyValue !== values.source.copyValue) {
+    row.sourceCell.replaceChildren(renderSourceValue(values.source));
+    row.source = values.source;
+  }
+  if (row.closedAt !== connection.closedAt) {
+    row.closedAt = connection.closedAt;
+    updateValue(row.age, formatConnectionDuration(connection));
+  }
+  const isClosing = closingConnectionIds.has(connection.id);
+  const closingClass = "fkp_monitoring-page__row--closing";
+  if (row.element.classList.contains(closingClass) !== isClosing)
+    row.element.classList.toggle(closingClass, isClosing);
+  const disabled = isClosing || failed;
+  if (row.closeButton && row.closeButton.disabled !== disabled)
+    row.closeButton.disabled = disabled;
 }
 function renderStateRow(text, className = "") {
   return E("tr", { class: "fkp_monitoring-page__state-row" }, [
@@ -14646,8 +14979,7 @@ function renderStateRow(text, className = "") {
     )
   ]);
 }
-function renderConnectionsTable(connections, state) {
-  const rows = state ? [renderStateRow(state.text, state.className)] : connections.map(renderConnectionRow);
+function renderConnectionsTable(body) {
   return E("div", { class: "fkp_monitoring-page__table-wrap" }, [
     E(
       "table",
@@ -14665,10 +14997,54 @@ function renderConnectionsTable(connections, state) {
             ...activeTab === "active" ? [E("th", {}, _("Close"))] : []
           ])
         ]),
-        E("tbody", {}, rows)
+        body
       ]
     )
   ]);
+}
+var renderedTable = null;
+function getConnectionsTable(container) {
+  if (renderedTable?.container === container && renderedTable.tab === activeTab && container.contains(renderedTable.body))
+    return renderedTable;
+  const body = E("tbody", {}, []);
+  container.replaceChildren(renderConnectionsTable(body));
+  renderedTable = { container, tab: activeTab, body, rows: /* @__PURE__ */ new Map() };
+  return renderedTable;
+}
+function showTableState(table, text, className = "") {
+  if (table.state?.text === text && table.state.className === className) return;
+  table.rows.clear();
+  table.body.replaceChildren(renderStateRow(text, className));
+  table.state = { text, className };
+}
+function reconcileConnectionRows(table, connections, patchRows) {
+  const { body, rows } = table;
+  const focused = document.activeElement;
+  if (table.state) {
+    body.replaceChildren();
+    table.state = void 0;
+  }
+  const ids = new Set(connections.map(({ id }) => id));
+  for (const [id, row] of rows) {
+    if (!ids.has(id)) {
+      row.element.remove();
+      rows.delete(id);
+    }
+  }
+  let nextRow = body.firstElementChild;
+  for (const connection of connections) {
+    let row = rows.get(connection.id);
+    if (row) {
+      if (patchRows) patchConnectionRow(row, connection);
+    } else {
+      row = renderConnectionRow(connection);
+      rows.set(connection.id, row);
+    }
+    if (row.element !== nextRow) body.insertBefore(row.element, nextRow);
+    nextRow = row.element.nextElementSibling;
+  }
+  if (focused instanceof HTMLElement && body.contains(focused) && document.activeElement !== focused)
+    focused.focus({ preventScroll: true });
 }
 function isNodeInsideMonitoring(node) {
   const root = document.getElementById("monitoring-status");
@@ -14699,51 +15075,64 @@ function renderConnections(options = {}) {
   }
   renderSkippedForSelection = false;
   const previousScrollLeft = container.scrollLeft;
+  const table = getConnectionsTable(container);
   if (serviceAvailability === "stopped") {
-    container.replaceChildren(
-      renderConnectionsTable([], {
-        text: _(
-          "Forkop service is stopped. Start the service to display connections."
-        )
-      })
+    showTableState(
+      table,
+      _("Forkop service is stopped. Start the service to display connections.")
     );
     return;
   }
   if (loading) {
-    container.replaceChildren(
-      renderConnectionsTable([], {
-        text: _("Loading connections"),
-        className: "fkp_monitoring-page__state--loading"
-      })
+    showTableState(
+      table,
+      _("Loading connections"),
+      "fkp_monitoring-page__state--loading"
     );
     return;
   }
   if (failed && !stale) {
-    container.replaceChildren(
-      renderConnectionsTable([], {
-        text: _("Connections are unavailable"),
-        className: "fkp_monitoring-page__state--error"
-      })
+    showTableState(
+      table,
+      _("Connections are unavailable"),
+      "fkp_monitoring-page__state--error"
     );
     return;
   }
   const visibleConnections = getVisibleConnections();
   if (visibleConnections.length === 0) {
-    container.replaceChildren(
-      renderConnectionsTable([], {
-        text: activeTab === "active" ? _("No active connections") : _("No closed connections")
-      })
+    showTableState(
+      table,
+      activeTab === "active" ? _("No active connections") : _("No closed connections")
     );
     return;
   }
-  container.replaceChildren(renderConnectionsTable(visibleConnections));
-  container.scrollLeft = previousScrollLeft;
+  reconcileConnectionRows(table, visibleConnections, !options.ageOnly);
+  if (container.scrollLeft !== previousScrollLeft)
+    container.scrollLeft = previousScrollLeft;
+}
+function updateConnectionAges() {
+  if (renderedTable?.tab !== "active" || isTextSelectionInsideMonitoring())
+    return;
+  const now = Date.now();
+  for (const [id, row] of renderedTable.rows) {
+    const connection = activeConnections.get(id);
+    if (connection)
+      updateValue(row.age, formatConnectionDuration(connection, now));
+  }
+}
+function tickConnectionAges() {
+  if (monitoringPaused || activeTab !== "active") return;
+  if (/^[0-9:]+$/.test(normalizeSearchValue(searchQuery)))
+    renderConnections({ ageOnly: true });
+  updateConnectionAges();
 }
 function flushRenderAfterSelection() {
   if (!renderSkippedForSelection || isTextSelectionInsideMonitoring()) {
     return;
   }
   renderConnections({ force: true });
+  updateConnectionAges();
 }
 function setMonitoringPaused(paused) {
   if (monitoringPaused === paused) {
@@ -14753,6 +15142,7 @@ function setMonitoringPaused(paused) {
   monitoringPausedAt = paused ? Date.now() : null;
   renderSkippedForSelection = false;
   renderControls();
+  updateConnectionAges();
   if (!paused) {
     const payload = pendingConnectionsPayload;
     pendingConnectionsPayload = null;
@@ -15231,20 +15621,16 @@ async function onPageMount3() {
   }
   document.addEventListener("selectionchange", flushRenderAfterSelection);
   document.addEventListener("copy", handleMonitoringValueCopy);
-  renderTimer = setInterval(() => {
-    if (monitoringPaused) {
-      return;
-    }
-    renderConnections();
-  }, RENDER_INTERVAL_MS);
+  ageTimer = setInterval(tickConnectionAges, AGE_UPDATE_INTERVAL_MS);
 }
 function onPageUnmount3() {
   monitoringMounted = false;
   monitoringMountId += 1;
-  if (renderTimer) {
-    clearInterval(renderTimer);
-    renderTimer = null;
+  if (ageTimer) {
+    clearInterval(ageTimer);
+    ageTimer = null;
   }
+  renderedTable = null;
   stopConnectionsUpdates();
   serviceStateUnsubscribe?.();
   serviceStateUnsubscribe = null;
@@ -19633,6 +20019,7 @@ function renderNextPanel(request = nextRequest, loadConnections, adapters = {}) 
     connection.textContent = "\u041C\u0430\u0440\u0448\u0440\u0443\u0442 \u0438\u043B\u0438 \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430 \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0438\u0441\u044C. \u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435 \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0443 \u0441\u043E\u0435\u0434\u0438\u043D\u0435\u043D\u0438\u044F.";
   }
   let runtime;
+  let lastKnownRunning;
   let servicePending = false;
   const serviceControl = el2("button", "\u0412\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u0441\u0435\u0440\u0432\u0438\u0441");
   serviceControl.type = "button";
@@ -19686,7 +20073,7 @@ function renderNextPanel(request = nextRequest, loadConnections, adapters = {}) 
   }
   function updateServiceControl() {
     serviceControl.textContent = runtime?.running === true ? "\u041E\u0442\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u0441\u0435\u0440\u0432\u0438\u0441" : "\u0412\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u0441\u0435\u0440\u0432\u0438\u0441";
-    serviceControl.disabled = servicePending || runtime?.pending === true || typeof runtime?.running !== "boolean" || Boolean(runtime?.error);
+    serviceControl.disabled = servicePending || runtime?.pending === true || typeof runtime?.running !== "boolean" || runtime?.unavailable === true || Boolean(runtime?.error);
     serviceControl.setAttribute(
       "aria-busy",
       String(servicePending || runtime?.pending === true)
@@ -19696,7 +20083,6 @@ function renderNextPanel(request = nextRequest, loadConnections, adapters = {}) 
   serviceControl.onclick = async () => {
     if (serviceControl.disabled || !adapters.changeService) return;
     servicePending = true;
-    invalidateProbe();
     updateServiceControl();
     service.textContent = "\u0412\u044B\u043F\u043E\u043B\u043D\u044F\u0435\u0442\u0441\u044F \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430\u2026";
     notice.textContent = "";
@@ -19706,7 +20092,10 @@ function renderNextPanel(request = nextRequest, loadConnections, adapters = {}) 
       );
       if (!result.success)
         notice.textContent = `\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0438\u0437\u043C\u0435\u043D\u0438\u0442\u044C \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430: ${result.error || "\u043D\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043D\u0430\u044F \u043E\u0448\u0438\u0431\u043A\u0430"}`;
-      else notice.textContent = "\u0414\u0435\u0439\u0441\u0442\u0432\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u043E.";
+      else {
+        invalidateProbe();
+        notice.textContent = "\u0414\u0435\u0439\u0441\u0442\u0432\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u043E.";
+      }
     } catch (error) {
       notice.textContent = `\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0438\u0437\u043C\u0435\u043D\u0438\u0442\u044C \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430: ${error instanceof Error ? error.message : "\u043D\u0435\u0442 \u0441\u0432\u044F\u0437\u0438 \u0441 \u0440\u043E\u0443\u0442\u0435\u0440\u043E\u043C"}`;
     } finally {
@@ -19802,7 +20191,7 @@ function renderNextPanel(request = nextRequest, loadConnections, adapters = {}) 
     domain.removeAttribute("aria-invalid");
     hasProbe = true;
     const revision = ++probeRevision;
-    const current = () => revision === probeRevision && visible();
+    const current = () => revision === probeRevision && root.isConnected;
     connection.dataset.state = "pending";
     connection.textContent = `\u041F\u0440\u043E\u0432\u0435\u0440\u044F\u0435\u043C ${target} \u0441 \u0440\u043E\u0443\u0442\u0435\u0440\u0430\u2026`;
     try {
@@ -19827,6 +20216,11 @@ function renderNextPanel(request = nextRequest, loadConnections, adapters = {}) 
     }
   });
   probeButton.className = "fkp-next-primary-action";
+  domain.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    if (!probeButton.disabled) probeButton.click();
+  });
   const probeForm = el2("div", "", "fkp-next-probe-form");
   probeForm.append(domainLabel, probeButton);
   check.append(
@@ -20030,11 +20424,24 @@ function renderNextPanel(request = nextRequest, loadConnections, adapters = {}) 
   function applyRuntime(state, evidence) {
     if (evidence?.cached && hasFreshRuntime) return;
     if (!evidence?.cached) hasFreshRuntime = true;
-    if (state?.running !== runtime?.running || Boolean(state?.pending) !== Boolean(runtime?.pending) || state?.error !== runtime?.error)
-      invalidateProbe();
-    runtime = state;
+    const unavailable2 = Boolean(state?.unavailable || state?.error);
+    if (!unavailable2 && typeof state?.running === "boolean") {
+      if (lastKnownRunning !== void 0 && state.running !== lastKnownRunning)
+        invalidateProbe();
+      lastKnownRunning = state.running;
+    }
+    if (!unavailable2 && state?.pending && !runtime?.pending) invalidateProbe();
+    runtime = unavailable2 ? { ...state, running: state?.running ?? lastKnownRunning } : state;
     updateServiceControl();
-    service.textContent = state?.pending || servicePending ? "\u0412\u044B\u043F\u043E\u043B\u043D\u044F\u0435\u0442\u0441\u044F \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430\u2026" : state?.error ? "\u0421\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E. \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0434\u0430\u043D\u043D\u044B\u0435." : state?.running === true ? "\u0421\u0435\u0440\u0432\u0438\u0441 \u0437\u0430\u043F\u0443\u0449\u0435\u043D" : state?.running === false ? "\u0421\u0435\u0440\u0432\u0438\u0441 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D" : "\u0421\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430 \u043D\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043D\u043E";
+    if (servicePending || !unavailable2 && state?.pending) {
+      service.textContent = "\u0412\u044B\u043F\u043E\u043B\u043D\u044F\u0435\u0442\u0441\u044F \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430\u2026";
+    } else if (unavailable2) {
+      const previous = runtime?.running;
+      const evidence2 = previous === true ? "\u041F\u0440\u0438 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0435\u0439 \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0435 \u0441\u0435\u0440\u0432\u0438\u0441 \u0431\u044B\u043B \u0437\u0430\u043F\u0443\u0449\u0435\u043D." : previous === false ? "\u041F\u0440\u0438 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0435\u0439 \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0435 \u0441\u0435\u0440\u0432\u0438\u0441 \u0431\u044B\u043B \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D." : "\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0434\u0430\u043D\u043D\u044B\u0435.";
+      service.textContent = `\u0421\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E. ${evidence2}`;
+    } else {
+      service.textContent = state?.running === true ? "\u0421\u0435\u0440\u0432\u0438\u0441 \u0437\u0430\u043F\u0443\u0449\u0435\u043D" : state?.running === false ? "\u0421\u0435\u0440\u0432\u0438\u0441 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D" : "\u0421\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430 \u043D\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043D\u043E";
+    }
   }
   async function refresh(refreshAdvanced = true) {
     void telemetry.refresh();
@@ -20063,7 +20470,6 @@ function renderNextPanel(request = nextRequest, loadConnections, adapters = {}) 
             const response = await loadConnections();
             if (!alive()) return;
             if (!response.success) {
-              invalidateProbe();
               selected.textContent = "\u0412\u044B\u0431\u0440\u0430\u043D\u043D\u044B\u0439 \u0441\u0435\u0440\u0432\u0435\u0440 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D. \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0434\u0430\u043D\u043D\u044B\u0435.";
               routesOutput.textContent = "\u041C\u0430\u0440\u0448\u0440\u0443\u0442\u044B \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B. \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0434\u0430\u043D\u043D\u044B\u0435.";
               return;
@@ -20075,7 +20481,8 @@ function renderNextPanel(request = nextRequest, loadConnections, adapters = {}) 
                 group.outbounds.filter((o) => o.selected).map((o) => o.code || o.displayName)
               ]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))
             );
-            if (signature !== selectedSignature) invalidateProbe();
+            if (selectedSignature !== void 0 && signature !== selectedSignature)
+              invalidateProbe();
             selectedSignature = signature;
             const primary = groups2.find((g) => g.sectionName === "main") || groups2[0];
             primarySectionName = primary?.sectionName || void 0;
@@ -20113,7 +20520,6 @@ function renderNextPanel(request = nextRequest, loadConnections, adapters = {}) 
               selected.textContent = "\u0412\u044B\u0431\u0440\u0430\u043D\u043D\u043E\u0433\u043E \u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043D\u0435\u0442. \u041D\u0430\u0441\u0442\u0440\u043E\u0439\u0442\u0435 \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435 \u043D\u0430 \u0432\u043A\u043B\u0430\u0434\u043A\u0435 Dashboard.";
           } catch {
             if (alive()) {
-              invalidateProbe();
               selected.textContent = "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u044B\u0439 \u0441\u0435\u0440\u0432\u0435\u0440. \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0434\u0430\u043D\u043D\u044B\u0435.";
               routesOutput.textContent = "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u043C\u0430\u0440\u0448\u0440\u0443\u0442\u044B. \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0434\u0430\u043D\u043D\u044B\u0435.";
             }
@@ -20153,7 +20559,6 @@ function renderNextPanel(request = nextRequest, loadConnections, adapters = {}) 
         void refresh();
       } else void telemetry.refresh();
     } else if (!visible() && subscribed) {
-      invalidateProbe();
       subscribed = false;
       unsubscribe?.();
       unsubscribe = void 0;
@@ -20162,6 +20567,7 @@ function renderNextPanel(request = nextRequest, loadConnections, adapters = {}) 
       resumeRefresh = true;
     }
     if (!root.isConnected) {
+      probeRevision++;
       telemetry.stop();
       observer.disconnect();
       document.removeEventListener("visibilitychange", updateVisibility);
@@ -20424,8 +20830,8 @@ var groups = [
     id: "servers",
     label: "\u0421\u0435\u0440\u0432\u0435\u0440\u044B",
     pages: [
-      ["dashboard", "\u0418\u0441\u0445\u043E\u0434\u044F\u0449\u0438\u0435 \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u044F"],
-      ["server", "\u0412\u0445\u043E\u0434\u044F\u0449\u0438\u0435 \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u044F"]
+      ["dashboard", "\u0418\u0441\u0445\u043E\u0434\u044F\u0449\u0438\u0435"],
+      ["server", "\u0412\u0445\u043E\u0434\u044F\u0449\u0438\u0435"]
     ]
   },
   {
@@ -20506,7 +20912,11 @@ function mountForkopWorkspace(root) {
     "fkp-workspace-connection",
     "\u0421\u043E\u0435\u0434\u0438\u043D\u0435\u043D\u0438\u0435 \u0435\u0449\u0451 \u043D\u0435 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043E"
   );
-  status.append(service, connection);
+  const lastConfirmation = el3("span", "fkp-workspace-connection");
+  const confirmationTime = el3("time", "");
+  const confirmationText = document.createTextNode("");
+  lastConfirmation.append(confirmationText, confirmationTime);
+  status.append(service, connection, lastConfirmation);
   top.append(status);
   const heading = el3("h2", "fkp-workspace-title");
   const description = el3("p", "fkp-workspace-description");
@@ -20741,12 +21151,13 @@ function mountForkopWorkspace(root) {
       );
     }
     const overview = root.querySelector(".fkp-next-overview");
-    const sharedService = store.get().servicesInfoWidget;
+    const { servicesInfoWidget: sharedService, runtimeUiStateFreshness } = store.get();
+    const { unavailable: unavailable2, lastConfirmedAt, lastConfirmedService } = runtimeUiStateFreshness;
     const sharedText = sharedService.failed ? "\u0421\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E. \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0434\u0430\u043D\u043D\u044B\u0435." : isServiceTransitionStatus(sharedService.data.forkopStatus) ? "\u0412\u044B\u043F\u043E\u043B\u043D\u044F\u0435\u0442\u0441\u044F \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430\u2026" : !sharedService.loading && sharedService.data.forkopRunning === 1 ? "\u0421\u0435\u0440\u0432\u0438\u0441 \u0437\u0430\u043F\u0443\u0449\u0435\u043D" : !sharedService.loading && sharedService.data.forkopRunning === 0 ? "\u0421\u0435\u0440\u0432\u0438\u0441 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D" : void 0;
     const overviewText = overview?.querySelector(".fkp-next-service")?.textContent;
-    const resolvedService = (active === "next" ? overviewText || sharedText : sharedText || (overviewText ? `\u041F\u043E\u0441\u043B\u0435\u0434\u043D\u0435\u0435 \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435: ${overviewText}` : void 0)) || "\u0421\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430 \u043D\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043D\u043E";
+    const resolvedService = unavailable2 ? "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0440\u043E\u0443\u0442\u0435\u0440\u0430" : (active === "next" ? overviewText || sharedText : sharedText || (overviewText ? `\u041F\u043E\u0441\u043B\u0435\u0434\u043D\u0435\u0435 \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435: ${overviewText}` : void 0)) || "\u0421\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430 \u043D\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043D\u043E";
     setText(service, resolvedService);
-    service.dataset.state = resolvedService.includes("\u0437\u0430\u043F\u0443\u0449\u0435\u043D") ? "running" : resolvedService.includes("\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D") ? "stopped" : resolvedService.includes("\u0412\u044B\u043F\u043E\u043B\u043D\u044F\u0435\u0442\u0441\u044F") ? "pending" : resolvedService.includes("\u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E") ? "error" : "unknown";
+    service.dataset.state = unavailable2 ? "error" : resolvedService.includes("\u0437\u0430\u043F\u0443\u0449\u0435\u043D") ? "running" : resolvedService.includes("\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D") ? "stopped" : resolvedService.includes("\u0412\u044B\u043F\u043E\u043B\u043D\u044F\u0435\u0442\u0441\u044F") ? "pending" : resolvedService.includes("\u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E") ? "error" : "unknown";
     const overviewConn = overview?.querySelector(
       ".fkp-next-connection"
     );
@@ -20755,6 +21166,24 @@ function mountForkopWorkspace(root) {
       overviewConn?.textContent || "\u0421\u043E\u0435\u0434\u0438\u043D\u0435\u043D\u0438\u0435 \u0435\u0449\u0451 \u043D\u0435 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043E"
     );
     connection.dataset.state = overviewConn?.dataset.state || "unknown";
+    connection.hidden = unavailable2;
+    lastConfirmation.hidden = !unavailable2 || lastConfirmedAt === null || !lastConfirmedService;
+    if (unavailable2 && lastConfirmedAt !== null && lastConfirmedService) {
+      const confirmedAt = new Date(lastConfirmedAt);
+      const previousService = isServiceTransitionStatus(
+        lastConfirmedService.status
+      ) ? "\u0412\u044B\u043F\u043E\u043B\u043D\u044F\u043B\u043E\u0441\u044C \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0435 \u0441\u0435\u0440\u0432\u0438\u0441\u0430" : lastConfirmedService.running === 1 ? "\u0421\u0435\u0440\u0432\u0438\u0441 \u0440\u0430\u0431\u043E\u0442\u0430\u043B" : "\u0421\u0435\u0440\u0432\u0438\u0441 \u0431\u044B\u043B \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D";
+      confirmationText.data = `${previousService} \xB7 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043E \u0432 `;
+      confirmationTime.dateTime = confirmedAt.toISOString();
+      setText(
+        confirmationTime,
+        confirmedAt.toLocaleTimeString("ru-RU", {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit"
+        })
+      );
+    }
     syncFooters(root.dataset.theme || "light", active);
   }
   function navigate(event) {
@@ -20779,8 +21208,9 @@ function mountForkopWorkspace(root) {
     sync();
   }
   mobileMenu.addEventListener("change", navigateMobile);
-  const unsubscribeService = store.subscribe((_next, _previous, diff) => {
-    if (diff.servicesInfoWidget) sync();
+  const unsubscribeService = store.subscribe((next, previous2, diff) => {
+    if (diff.servicesInfoWidget || next.runtimeUiStateFreshness.unavailable !== previous2.runtimeUiStateFreshness.unavailable)
+      sync();
   });
   const observer = new MutationObserver((records) => {
     if (records.some((record) => {

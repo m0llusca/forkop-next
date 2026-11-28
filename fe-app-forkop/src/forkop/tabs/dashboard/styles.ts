@@ -142,6 +142,32 @@ export const styles = `
     overflow-wrap: anywhere;
 }
 
+.fkp-workspace .fkp_dashboard-page .fkp_dashboard-page__outbound-section__title-section {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    grid-template-areas:"title actions" "jobs jobs" "current current";
+}
+.fkp-workspace .fkp_dashboard-page__outbound-section__title-section__title {
+    grid-area:title;
+    margin:0;
+    font-style:normal;
+}
+.fkp-workspace .fkp-dashboard-jobs { grid-area:jobs; min-width:0; }
+.fkp-workspace .fkp-dashboard-jobs:not(:has([data-dashboard-job]:not([hidden]))) { display:none; }
+.fkp-workspace .fkp-dashboard-current { grid-area:current; margin:0; min-width:0; }
+.fkp-workspace .fkp_dashboard-page__outbound-section__title-section__actions { grid-area:actions; }
+.fkp_dashboard-page .fkp-dashboard-job-spinner:not([hidden]) { display:inline-flex; }
+.fkp_dashboard-page .fkp-dashboard-job-spinner[hidden] { display:none; }
+@media (max-width: 720px) {
+    .fkp-workspace .fkp_dashboard-page .fkp_dashboard-page__outbound-section__title-section {
+        grid-template-columns:minmax(0,1fr);
+        grid-template-areas:"title" "jobs" "current" "actions";
+    }
+    .fkp-workspace .fkp_dashboard-page .fkp_dashboard-page__outbound-section__title-section__actions {
+        justify-content:flex-start;
+    }
+}
+
 .fkp_dashboard-page__outbound-section__title-section__actions {
     display: flex;
     flex-wrap: wrap;

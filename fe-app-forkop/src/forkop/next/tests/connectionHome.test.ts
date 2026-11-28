@@ -309,7 +309,127 @@ it('invalidates old probe results when a selected outbound changes', async () =>
   );
 });
 
-it.each(['navigation', 'runtime', 'route', 'configuration'])(
+it('starts a deliberate probe from Enter and blocks duplicate submission while busy', async () => {
+  let finish!: (value: { success: true; data: { reachable: boolean } }) => void;
+  const request = vi.fn(
+    () =>
+      new Promise<{ success: true; data: { reachable: boolean } }>(
+        (resolve) => {
+          finish = resolve;
+        },
+      ),
+  );
+  const panel = renderNextPanel(request);
+  document.body.append(panel);
+  await settle();
+  const field = panel.querySelector<HTMLInputElement>(
+    '[name=connection_domain]',
+  )!;
+  const submit = button(panel, 'Проверить соединение');
+  const pressEnter = () =>
+    field.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+
+  expect(pressEnter()).toBe(false);
+  expect(field.getAttribute('aria-invalid')).toBe('true');
+  expect(request).not.toHaveBeenCalled();
+  await tick();
+  field.value = 'example.org';
+  expect(pressEnter()).toBe(false);
+  expect(submit.disabled).toBe(true);
+  expect(submit.getAttribute('aria-busy')).toBe('true');
+  pressEnter();
+  submit.click();
+  expect(request).toHaveBeenCalledExactlyOnceWith('probe', {
+    domain: 'example.org',
+  });
+  finish({ success: true, data: { reachable: true } });
+  await tick();
+  expect(submit.disabled).toBe(false);
+});
+
+it('retains a pending and completed probe across navigation until the route changes', async () => {
+  let finish!: (value: { success: true; data: { reachable: boolean } }) => void;
+  let name = 'Before';
+  const request = vi.fn(
+    () =>
+      new Promise<{ success: true; data: { reachable: boolean } }>(
+        (resolve) => {
+          finish = resolve;
+        },
+      ),
+  );
+  const panel = renderNextPanel(request, async () => ({
+    success: true,
+    data: [group('main', name)],
+  }));
+  document.body.append(panel);
+  await settle();
+  panel.querySelector<HTMLInputElement>('[name=connection_domain]')!.value =
+    'example.org';
+  button(panel, 'Проверить соединение').click();
+  const status = panel.querySelector<HTMLElement>('.fkp-next-connection')!;
+  panel.hidden = true;
+  await settle();
+  expect(status.dataset.state).toBe('pending');
+  finish({ success: true, data: { reachable: true } });
+  await tick();
+  panel.hidden = false;
+  await settle();
+  expect(status.dataset.state).toBe('reachable');
+  panel.hidden = true;
+  await settle();
+  panel.hidden = false;
+  await settle();
+  expect(status.dataset.state).toBe('reachable');
+  expect(request).toHaveBeenCalledTimes(1);
+  name = 'After';
+  button(panel, 'Обновить данные').click();
+  await tick();
+  expect(status.dataset.state).toBe('unknown');
+});
+
+it('marks the runtime unknown during a transport failure without discarding the probe', async () => {
+  let report!: (state: OverviewRuntime) => void;
+  const panel = renderNextPanel(
+    async () => ({ success: true, data: { reachable: true } }),
+    undefined,
+    {
+      readRuntime: async () => ({ running: true }),
+      subscribeRuntime: (listener) => {
+        report = listener;
+        return () => {};
+      },
+      changeService: vi.fn(),
+    },
+  );
+  document.body.append(panel);
+  await settle();
+  panel.querySelector<HTMLInputElement>('[name=connection_domain]')!.value =
+    'example.org';
+  button(panel, 'Проверить соединение').click();
+  await tick();
+
+  report({ running: true, unavailable: true });
+  expect(panel.querySelector('.fkp-next-service')?.textContent).toContain(
+    'При последней проверке сервис был запущен',
+  );
+  expect(button(panel, 'Отключить сервис').disabled).toBe(true);
+  expect(
+    panel.querySelector<HTMLElement>('.fkp-next-connection')!.dataset.state,
+  ).toBe('reachable');
+  report({ running: false });
+  expect(
+    panel.querySelector<HTMLElement>('.fkp-next-connection')!.dataset.state,
+  ).toBe('unknown');
+});
+
+it.each(['runtime', 'route', 'configuration'])(
   'rejects an obsolete pending probe after %s changes',
   async (change) => {
     let finish!: (value: {
@@ -336,10 +456,6 @@ it.each(['navigation', 'runtime', 'route', 'configuration'])(
     await settle();
     panel.querySelector<HTMLInputElement>('input')!.value = 'example.org';
     button(panel, 'Проверить соединение').click();
-    if (change === 'navigation') {
-      panel.hidden = true;
-      await settle();
-    }
     if (change === 'runtime') update({ running: true, pending: true });
     if (change === 'configuration')
       window.dispatchEvent(new CustomEvent('forkop:configuration-changed'));

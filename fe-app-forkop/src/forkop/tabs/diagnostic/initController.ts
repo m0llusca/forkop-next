@@ -82,7 +82,10 @@ let diagnosticLifecycleRegistered = false;
 let diagnosticControllerInitialized = false;
 let diagnosticMounted = false;
 let diagnosticMountId = 0;
-let diagnosticCompletedWhileHidden = false;
+let diagnosticRevision = 0;
+let diagnosticSnapshot: { completedAt: number; revision: number } | undefined;
+let lastDiagnosticRuntimeRunning: number | undefined;
+const completedDiagnosticServiceJobs = new Set<string>();
 let servicesInfoStateUnsubscribe: (() => void) | null = null;
 let servicesInfoRefreshPromise: Promise<void> | null = null;
 const followedServiceActionJobs = new Set<string>();
@@ -127,6 +130,37 @@ function resetDiagnosticsChecks() {
   store.set({
     diagnosticsChecks: getNotRunningDiagnosticsChecks(),
   });
+}
+
+function invalidateDiagnosticSnapshot() {
+  diagnosticRevision++;
+  if (diagnosticMounted) renderDiagnosticSnapshot();
+}
+
+function observeCompletedServiceJob(state: Forkop.ServiceActionState) {
+  const jobId = state.job_id;
+  if (
+    state.running !== false ||
+    state.success !== true ||
+    !jobId ||
+    completedDiagnosticServiceJobs.has(jobId)
+  )
+    return;
+  completedDiagnosticServiceJobs.add(jobId);
+  invalidateDiagnosticSnapshot();
+}
+
+function observeDiagnosticRuntime(uiState: Forkop.UiState) {
+  const running = uiState.service.forkop.running;
+  if (running === 0 || running === 1) {
+    if (
+      lastDiagnosticRuntimeRunning !== undefined &&
+      running !== lastDiagnosticRuntimeRunning
+    )
+      invalidateDiagnosticSnapshot();
+    lastDiagnosticRuntimeRunning = running;
+  }
+  (uiState.actions.service || []).forEach(observeCompletedServiceJob);
 }
 
 function setDiagnosticActionLoading(
@@ -306,6 +340,7 @@ async function followServiceAction({
       throw new Error('Service action terminal state was not reported');
     }
     terminal = true;
+    observeCompletedServiceJob({ ...state, job_id: jobId });
 
     if (!state.success) {
       logger.error('[DIAGNOSTIC]', 'Service action failed', state.message);
@@ -334,9 +369,6 @@ async function followServiceAction({
       handledServiceActionJobs.add(jobId);
       unconfirmedServiceActionJobs.delete(jobId);
       void ForkopShellMethods.uiActionAck('service', jobId);
-      if (!store.get().diagnosticsRunAction.loading) {
-        resetDiagnosticsChecks();
-      }
       await refreshDiagnosticServicesInfo({ force: true, allowInactive: true });
     }
     followedServiceActionJobs.delete(jobId);
@@ -362,7 +394,7 @@ function followServiceActionsFromUiState(uiState?: Forkop.UiState) {
 async function fetchSystemInfo() {
   const systemInfo = await ensureSystemInfo();
 
-  if (store.get().diagnosticsRunAction.loading) {
+  if (store.get().diagnosticsRunAction.loading || diagnosticSnapshot) {
     return;
   }
 
@@ -420,7 +452,7 @@ async function fetchDiagnosticsProviderInfo({
 
       if (
         shouldResetDiagnosticsChecks({
-          resetChecks,
+          resetChecks: resetChecks && !diagnosticSnapshot,
           diagnosticsRunLoading: store.get().diagnosticsRunAction.loading,
         })
       ) {
@@ -506,7 +538,7 @@ async function fetchDiagnosticsProviderInfo({
 
     if (
       shouldResetDiagnosticsChecks({
-        resetChecks,
+        resetChecks: resetChecks && !diagnosticSnapshot,
         diagnosticsRunLoading: store.get().diagnosticsRunAction.loading,
       })
     ) {
@@ -534,6 +566,31 @@ async function fetchDiagnosticsProviderInfo({
   }
 }
 
+function renderDiagnosticSnapshot() {
+  const container = document.getElementById('fkp_diagnostic-page-checks');
+  if (!container) return;
+  const existing = container.querySelector<HTMLElement>(
+    '[data-diagnostic-snapshot]',
+  );
+  if (!diagnosticSnapshot) {
+    existing?.remove();
+    return;
+  }
+
+  const marker = existing || document.createElement('p');
+  marker.className = 'fkp-next-help';
+  marker.dataset.diagnosticSnapshot = '';
+  marker.setAttribute('role', 'status');
+  const completedAt = new Date(diagnosticSnapshot.completedAt).toLocaleString();
+  const date = _('Diagnostics completed at %s').replace('%s', completedAt);
+  const text =
+    diagnosticSnapshot.revision === diagnosticRevision
+      ? date
+      : `${date}. ${_('Configuration or service state changed since these checks began. Run diagnostics again.')}`;
+  if (marker.textContent !== text) marker.textContent = text;
+  if (!existing) container.prepend(marker);
+}
+
 function renderDiagnosticsChecks() {
   logger.debug('[DIAGNOSTIC]', 'renderDiagnosticsChecks');
   const diagnosticsChecks = [...store.get().diagnosticsChecks].sort(
@@ -547,6 +604,7 @@ function renderDiagnosticsChecks() {
 
   return preserveScrollForPage(() => {
     container!.replaceChildren(...renderedDiagnosticsChecks);
+    renderDiagnosticSnapshot();
   });
 }
 
@@ -1040,6 +1098,8 @@ async function runChecks({ resume }: { resume?: PersistedDiagnosticRun } = {}) {
   let providerOptions =
     resume?.providerOptions ?? getDiagnosticsProviderOptions();
   let nextRunnerIndex = resume?.nextRunnerIndex ?? 0;
+  const runRevision = diagnosticRevision;
+  diagnosticSnapshot = undefined;
 
   store.set({
     diagnosticsRunAction: { loading: true },
@@ -1101,14 +1161,13 @@ async function runChecks({ resume }: { resume?: PersistedDiagnosticRun } = {}) {
         nextRunnerIndex: index + 1,
       });
     }
+    diagnosticSnapshot = { completedAt: Date.now(), revision: runRevision };
   } catch (e) {
     logger.error('[DIAGNOSTIC]', 'runChecks - e', e);
   } finally {
     clearPersistedDiagnosticRun();
     store.set({ diagnosticsRunAction: { loading: false } });
-    if (!diagnosticMounted) {
-      diagnosticCompletedWhileHidden = true;
-    }
+    if (diagnosticMounted) renderDiagnosticSnapshot();
   }
 }
 
@@ -1141,13 +1200,8 @@ function restorePersistedDiagnosticRun() {
 }
 
 async function onPageMount() {
-  const preserveHiddenResult = diagnosticCompletedWhileHidden;
-
   // Cleanup before mount
-  onPageUnmount({
-    preserveCompletedResult: preserveHiddenResult,
-    preservePersistedRun: true,
-  });
+  onPageUnmount();
 
   diagnosticMounted = true;
   diagnosticMountId += 1;
@@ -1167,15 +1221,11 @@ async function onPageMount() {
   }
 
   const restoredPersistedRun =
-    !preserveHiddenResult && restorePersistedDiagnosticRun();
+    !diagnosticSnapshot &&
+    !store.get().diagnosticsRunAction.loading &&
+    restorePersistedDiagnosticRun();
 
-  if (preserveHiddenResult) {
-    diagnosticCompletedWhileHidden = false;
-  } else if (
-    !restoredPersistedRun &&
-    !store.get().diagnosticsRunAction.loading
-  ) {
-    store.reset(['diagnosticsRunAction']);
+  if (!diagnosticSnapshot && !store.get().diagnosticsRunAction.loading) {
     resetDiagnosticsChecks();
   }
 
@@ -1201,18 +1251,12 @@ async function onPageMount() {
   if (hasRuntimeSnapshot) {
     void refreshRuntimeUiState({ force: true });
   }
-  if (!preserveHiddenResult && !restoredPersistedRun) {
+  if (!restoredPersistedRun) {
     void loadInitialDiagnosticData();
   }
 }
 
-function onPageUnmount({
-  preserveCompletedResult = false,
-  preservePersistedRun = false,
-}: {
-  preserveCompletedResult?: boolean;
-  preservePersistedRun?: boolean;
-} = {}) {
+function onPageUnmount() {
   diagnosticMounted = false;
   diagnosticMountId += 1;
   stopServiceActionStateWatcher();
@@ -1220,15 +1264,6 @@ function onPageUnmount({
 
   // Remove old listener
   store.unsubscribe(onStoreUpdate);
-
-  if (!preserveCompletedResult && !store.get().diagnosticsRunAction.loading) {
-    if (!preservePersistedRun) {
-      clearPersistedDiagnosticRun();
-    }
-    store.reset(['diagnosticsRunAction']);
-    resetDiagnosticsChecks();
-    diagnosticCompletedWhileHidden = false;
-  }
 }
 
 function registerLifecycleListeners() {
@@ -1237,6 +1272,11 @@ function registerLifecycleListeners() {
   }
 
   diagnosticLifecycleRegistered = true;
+  window.addEventListener(
+    'forkop:configuration-changed',
+    invalidateDiagnosticSnapshot,
+  );
+  subscribeRuntimeUiState(observeDiagnosticRuntime);
 
   store.subscribe((next, prev, diff) => {
     if (
