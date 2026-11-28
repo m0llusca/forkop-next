@@ -1,12 +1,14 @@
 """Exercise scheduled subscription downloads across a failed runtime activation."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
 
@@ -25,6 +27,8 @@ class SubscriptionServer(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.downloads += 1
+        if self.server.download_gate is not None:
+            self.server.download_gate.wait(6)
         payload = self.server.payload
         self.send_response(200)
         self.send_header("Content-Length", str(len(payload)))
@@ -42,6 +46,7 @@ class SubscriptionActivationRetryTests(unittest.TestCase):
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), SubscriptionServer)
         self.server.downloads = 0
+        self.server.download_gate = None
         self.server.payload = PAYLOAD
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -83,8 +88,11 @@ class SubscriptionActivationRetryTests(unittest.TestCase):
         )
         (self.lib / "singbox/runtime.uc").write_text(
             'let fs = require("fs");\n'
-            'if (ARGV[0] == "init-config")\n'
+            'if (ARGV[0] == "init-config") {\n'
+            '    let gate = getenv("TEST_BUILD_GATE");\n'
+            '    for (let i = 0; gate && !fs.stat(gate) && i < 120; i++) system("sleep 0.05");\n'
             '    exit(fs.writefile(getenv("TEST_CONFIG"), fs.readfile(getenv("TEST_CANDIDATE"))) == null);\n'
+            '}\n'
             'exit(ARGV[0] != "configure-service");\n'
         )
 
@@ -116,6 +124,8 @@ class SubscriptionActivationRetryTests(unittest.TestCase):
     // Simulate procd accepting the command before replacing the process.
     if (sing_box_reload_previous_pid(ARGV[1], ARGV[2], ARGV[3]) <= 0)
         exit(0);
+    let gate = getenv("TEST_ACTIVATE_GATE");
+    for (let i = 0; gate && !fs.stat(gate) && i < 120; i++) system("sleep 0.05");
     exit(fs.writefile(getenv("TEST_ACTIVE"), fs.readfile(getenv("TEST_CONFIG"))) == null);
 }""",
             )
@@ -145,6 +155,17 @@ class SubscriptionActivationRetryTests(unittest.TestCase):
             ["ucode", "-L", str(self.lib), str(self.lib / "components/updates.uc"), mode, *args],
             env=self.env, capture_output=True, text=True, timeout=20,
         )
+
+    def wait_for_phase(self, job_id, expected):
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            status = self.run_update("subscription-update-status", job_id)
+            self.assertEqual(status.returncode, 0, status.stderr)
+            state = json.loads(status.stdout)
+            if state.get("phase") == expected:
+                return state
+            time.sleep(0.05)
+        self.fail(f"expected subscription phase {expected!r}, got {state.get('phase')!r}")
 
     def test_identical_next_download_retries_activation_after_failed_reload(self):
         first = self.run_update("subscription-update-if-due")
@@ -208,3 +229,42 @@ class SubscriptionActivationRetryTests(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), OLD_CONFIG)
         self.assertEqual(self.active.read_bytes(), OLD_CONFIG, "reload returned before the core switched from B")
         self.assertEqual(len(self.attempts.read_text().splitlines()), 2)
+
+    def test_async_status_reports_the_operation_blocking_at_each_phase(self):
+        wrapper = self.root / "bin/forkop"
+        wrapper.write_text('#!/bin/sh\nexec ucode "$TEST_ENTRYPOINT" "$@"\n')
+        wrapper.chmod(0o755)
+        build_gate = self.root / "allow-build"
+        activate_gate = self.root / "allow-activate"
+        self.server.download_gate = threading.Event()
+        self.addCleanup(self.server.download_gate.set)
+        self.addCleanup(build_gate.touch)
+        self.addCleanup(activate_gate.touch)
+        lock = self.state / "reload.lock"
+        lock.mkdir(parents=True)
+        (lock / "pid").write_text(f"{os.getpid()}\n")
+        self.addCleanup(shutil.rmtree, lock, True)
+        self.env.update(
+            FORKOP_BIN=str(wrapper),
+            FORKOP_SUBSCRIPTION_UPDATE_JOB_DIR=str(self.state / "jobs"),
+            TEST_ENTRYPOINT=str(LIB.parent / "bin/forkop"),
+            TEST_FAIL_FIRST_RELOAD="0",
+            TEST_BUILD_GATE=str(build_gate),
+            TEST_ACTIVATE_GATE=str(activate_gate),
+        )
+
+        start = self.run_update("subscription-update-async", "main")
+        self.assertEqual(start.returncode, 0, start.stderr)
+        job_id = json.loads(start.stdout)["job_id"]
+        self.assertTrue(self.wait_for_phase(job_id, "waiting_for_lock")["running"])
+        shutil.rmtree(lock)
+        self.assertTrue(self.wait_for_phase(job_id, "fetching")["running"])
+        self.server.download_gate.set()
+        self.assertTrue(self.wait_for_phase(job_id, "building")["running"])
+        build_gate.touch()
+        self.assertTrue(self.wait_for_phase(job_id, "activating")["running"])
+        activate_gate.touch()
+        terminal = self.wait_for_phase(job_id, "succeeded")
+        self.assertFalse(terminal["running"])
+        self.assertTrue(terminal["success"])
+        self.assertEqual(terminal["exit_code"], 0)

@@ -11,6 +11,23 @@ function isRunningAction(state: { running?: boolean }) {
   return state.running === true;
 }
 
+function shouldRestoreDashboardJob(
+  state: Forkop.UiActionState,
+  feedback?: Forkop.DashboardJobFeedback,
+) {
+  return (
+    isRunningAction(state) &&
+    !(
+      state.job_id &&
+      feedback &&
+      state.job_id === feedback.jobId &&
+      (feedback.state === 'done' ||
+        feedback.state === 'failed' ||
+        feedback.state === 'expired')
+    )
+  );
+}
+
 function getEmptyUpdatesActions(): StoreType['updatesActions'] {
   return {
     forkopCheck: { loading: false },
@@ -110,20 +127,32 @@ function applyActionState(actions: UiActionMap = {}) {
   const diagnosticsActions = getEmptyDiagnosticsActions();
 
   for (const state of actions.subscription || []) {
-    if (isRunningAction(state) && state.section) {
+    if (
+      state.section &&
+      shouldRestoreDashboardJob(
+        state,
+        current.sectionsWidget.jobFeedback[state.section]?.subscription,
+      )
+    ) {
       subscriptionUpdatingSections[state.section] = true;
     }
   }
 
   for (const state of actions.latency || []) {
-    if (isRunningAction(state) && state.section) {
+    const feedback = current.sectionsWidget.jobFeedback[state.section]?.latency;
+    if (state.section && shouldRestoreDashboardJob(state, feedback)) {
       latencyFetchingSections[state.section] = true;
       const progress = normalizeLatencyProgress(state.progress);
-      if (progress) {
+      const previous = currentLatencyProgressSections[state.section];
+      const olderProgress =
+        feedback &&
+        state.job_id === feedback.jobId &&
+        previous?.total === progress?.total &&
+        (previous?.completed ?? 0) > (progress?.completed ?? 0);
+      if (progress && !olderProgress) {
         latencyProgressSections[state.section] = progress;
-      } else if (currentLatencyProgressSections[state.section]) {
-        latencyProgressSections[state.section] =
-          currentLatencyProgressSections[state.section];
+      } else if (previous) {
+        latencyProgressSections[state.section] = previous;
       }
     }
   }

@@ -298,6 +298,32 @@ describe('applyUiStateToStore', () => {
     expect(store.get().diagnosticsActions.restart.loading).toBe(true);
   });
 
+  it('does not reinstate a confirmed result from an older active snapshot', () => {
+    store.set({
+      sectionsWidget: {
+        ...store.get().sectionsWidget,
+        jobFeedback: {
+          main: { subscription: { jobId: 'subscription-1', state: 'done' } },
+        },
+      },
+    });
+
+    applyUiStateToStore(
+      createUiState({
+        subscription: [
+          {
+            success: true,
+            running: true,
+            job_id: 'subscription-1',
+            section: 'main',
+          },
+        ],
+      }),
+    );
+
+    expect(store.get().sectionsWidget.subscriptionUpdatingSections).toEqual({});
+  });
+
   it('does not combine a stale extended version with tiny capabilities', () => {
     store.set({
       diagnosticsSystemInfo: {

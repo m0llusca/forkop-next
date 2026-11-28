@@ -666,6 +666,8 @@ function stale_action_state_value(path, message, updated_at) {
     if (value.running === true) {
         value.success = false;
         value.running = false;
+        if (value.kind == "subscription")
+            value.phase = "failed";
         value.message = as_string(message);
         value.exit_code = null;
         value.updated_at = arg_number(updated_at);

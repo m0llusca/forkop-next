@@ -56,10 +56,14 @@ interface IRenderSectionsProps {
   onShowUrlTestInfo: (outbound: Forkop.Outbound) => void;
   onShowPriorityInfo: (outbound: Forkop.Outbound) => void;
   onUpdateSubscription: (section: Forkop.OutboundGroup) => void;
+  onCheckJob?: (kind: Forkop.DashboardJobKind) => void;
   latencyFetching: boolean;
   latencyProgress?: Forkop.LatencyActionProgress;
   subscriptionUpdating: boolean;
   selectorSwitchingTag?: string;
+  jobFeedback?: Partial<
+    Record<Forkop.DashboardJobKind, Forkop.DashboardJobFeedback>
+  >;
 }
 
 function renderFailedState() {
@@ -236,12 +240,13 @@ function renderSubscriptionUpdateAction(
     return undefined;
   }
 
-  return E(
+  const button = E(
     'button',
     {
       type: 'button',
       class: 'btn fkp_dashboard-page__outbound-section__subscription-update',
       'aria-label': _('Update subscriptions'),
+      'aria-busy': String(subscriptionUpdating),
       disabled: subscriptionUpdating ? true : undefined,
       click: (event: MouseEvent) => {
         event.preventDefault();
@@ -257,6 +262,8 @@ function renderSubscriptionUpdateAction(
       ? [renderLoaderCircleIcon24(), _('Update subscriptions')]
       : _('Update subscriptions'),
   );
+  button.setAttribute('data-dashboard-subscription', '');
+  return button;
 }
 
 export function getLatencyTestLabel(
@@ -278,6 +285,100 @@ export function getLatencyTestLabel(
   )}/${total}`;
 }
 
+function jobStatusText(feedback: Forkop.DashboardJobFeedback) {
+  switch (feedback.state) {
+    case 'starting':
+      return _('Starting…');
+    case 'checking':
+      return _('Checking status…');
+    case 'interrupted':
+      return feedback.jobId
+        ? _('Status unavailable')
+        : _('Start could not be confirmed');
+    case 'expired':
+      return _('Result is no longer available');
+    case 'failed':
+      return _('Failed');
+    case 'done': {
+      const failed = feedback.latencyProgress?.failed;
+      return failed
+        ? `${_('Completed with failures')} · ${failed}`
+        : _('Completed');
+    }
+    case 'running':
+      switch (feedback.subscriptionPhase) {
+        case 'queued':
+          return _('Queued');
+        case 'waiting_for_lock':
+          return _('Waiting for another operation…');
+        case 'fetching':
+          return _('Downloading sources…');
+        case 'building':
+          return _('Preparing configuration…');
+        case 'activating':
+          return _('Activating connections…');
+        default:
+          return _('In progress…');
+      }
+  }
+}
+
+function renderJobStatus(
+  kind: Forkop.DashboardJobKind,
+  onCheckJob: IRenderSectionsProps['onCheckJob'],
+) {
+  const node = E('p', { hidden: true }, [
+    E('strong', {}, kind === 'latency' ? _('Latency') : _('Subscriptions')),
+    ' · ',
+    E('span', { role: 'status' }),
+    ' ',
+    E(
+      'button',
+      {
+        type: 'button',
+        class: 'btn',
+        hidden: true,
+        click: () => onCheckJob?.(kind),
+      },
+      _('Check status'),
+    ),
+  ]);
+  node.setAttribute('data-dashboard-job', kind);
+  return node;
+}
+
+export function updateDashboardJobStatus(
+  section: HTMLElement,
+  jobs: IRenderSectionsProps['jobFeedback'],
+  latencyFetching: boolean,
+  subscriptionUpdating: boolean,
+) {
+  for (const kind of ['latency', 'subscription'] as const) {
+    const node = section.querySelector<HTMLElement>(
+      `[data-dashboard-job="${kind}"]`,
+    );
+    const status = node?.querySelector<HTMLElement>('[role="status"]');
+    const check = node?.querySelector<HTMLButtonElement>('button');
+    if (!node || !status || !check) continue;
+    const feedback = jobs?.[kind];
+    const message = feedback ? jobStatusText(feedback) : '';
+    const recheck =
+      feedback?.state === 'interrupted' && Boolean(feedback.jobId);
+    const primary = section.querySelector<HTMLButtonElement>(
+      kind === 'latency'
+        ? '[data-latency-section]'
+        : '[data-dashboard-subscription]',
+    );
+    if (primary)
+      primary.disabled =
+        recheck ||
+        (kind === 'latency' ? latencyFetching : subscriptionUpdating);
+    node.hidden = !feedback;
+    if (status.textContent !== message) status.textContent = message;
+    check.hidden = !recheck;
+  }
+}
+
 function renderDefaultState({
   section,
   onChooseOutbound,
@@ -286,10 +387,12 @@ function renderDefaultState({
   onShowPriorityInfo,
   onTestLatency,
   onUpdateSubscription,
+  onCheckJob,
   latencyFetching,
   latencyProgress,
   subscriptionUpdating,
   selectorSwitchingTag,
+  jobFeedback,
 }: IRenderSectionsProps) {
   function testLatency() {
     if (section.withTagSelect) {
@@ -554,7 +657,7 @@ function renderDefaultState({
   ]) as HTMLElement;
   searchControls.hidden = rows.length <= 1;
 
-  return E(
+  const result = E(
     'div',
     {
       class: 'fkp_dashboard-page__outbound-section',
@@ -588,6 +691,7 @@ function renderDefaultState({
                   class:
                     'btn dashboard-sections-grid-item-test-latency fkp-next-primary-action',
                   'data-latency-section': section.sectionName,
+                  'aria-busy': String(latencyFetching),
                   disabled: latencyFetching ? true : undefined,
                   click: (event: MouseEvent) => {
                     event.preventDefault();
@@ -665,6 +769,8 @@ function renderDefaultState({
           ),
         ],
       ),
+      renderJobStatus('latency', onCheckJob),
+      renderJobStatus('subscription', onCheckJob),
       searchControls,
       ...(section.subscriptionSourceCount
         ? [
@@ -681,6 +787,13 @@ function renderDefaultState({
       ]),
     ],
   );
+  updateDashboardJobStatus(
+    result,
+    jobFeedback,
+    latencyFetching,
+    subscriptionUpdating,
+  );
+  return result;
 }
 
 export function renderSections(props: IRenderSectionsProps) {

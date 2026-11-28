@@ -19,6 +19,20 @@ export function render() {
         ),
       ),
       E('div', { class: 'fkp_dashboard-page__content' }, [
+        E('div', { id: 'dashboard-sections-stale', hidden: true }, [
+          E(
+            'p',
+            { role: 'status' },
+            _(
+              'Connection data could not be refreshed. Showing previous values.',
+            ),
+          ),
+          E(
+            'button',
+            { type: 'button', class: 'btn', id: 'dashboard-sections-refresh' },
+            _('Refresh connections'),
+          ),
+        ]),
         // All outbounds
         E(
           'div',

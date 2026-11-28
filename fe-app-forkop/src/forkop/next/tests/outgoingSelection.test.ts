@@ -110,6 +110,8 @@ it.each([
 it('places outgoing servers before optional telemetry widgets', () => {
   const node = render();
   const content = node.querySelector('.fkp_dashboard-page__content')!;
-  expect(content.firstElementChild?.id).toBe('dashboard-sections-grid');
+  expect(content.querySelector(':scope > :not([hidden])')?.id).toBe(
+    'dashboard-sections-grid',
+  );
   expect(node.querySelector('#dashboard-widget-traffic')).not.toBeNull();
 });

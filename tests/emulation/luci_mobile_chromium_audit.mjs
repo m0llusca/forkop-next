@@ -37,7 +37,9 @@ const VIEWPORTS = [
   { name: 'mobile-375x812', width: 375, height: 812, mobile: true },
   { name: 'mobile-390x844', width: 390, height: 844, mobile: true },
   { name: 'mobile-412x915', width: 412, height: 915, mobile: true },
+  { name: 'mobile-414x896', width: 414, height: 896, mobile: true },
   { name: 'tablet-720x1024', width: 720, height: 1024, mobile: true },
+  { name: 'tablet-768x1024', width: 768, height: 1024, mobile: true },
   { name: 'tablet-900x1024', width: 900, height: 1024, mobile: false },
   { name: 'desktop-1050x800', width: 1050, height: 800, mobile: false },
   { name: 'desktop-1440x900', width: 1440, height: 900, mobile: false },
@@ -941,7 +943,7 @@ async function auditViewport(cdp, baseUrl, vp) {
     (async () => {
       const vpWidth = window.innerWidth;
       const vpHeight = window.innerHeight;
-      const isMobile = vpWidth <= 720;
+      const isMobile = ${vp.mobile};
       const issues = [];
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -1382,7 +1384,7 @@ async function main() {
     console.error(`\nResponsive Chromium audit found ${totalIssues} issue(s).`);
     process.exit(1);
   }
-  console.log('\nAll 9 viewports passed responsive Chromium LuCI audit!');
+  console.log(`\nAll ${VIEWPORTS.length} viewports passed responsive Chromium LuCI audit!`);
 }
 
 main().catch((err) => {

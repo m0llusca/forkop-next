@@ -255,4 +255,41 @@ describe('ForkopShellMethods.subscriptionUpdate', () => {
       },
     });
   });
+
+  it('reports live subscription phases before completion', async () => {
+    const running = {
+      success: true,
+      running: true,
+      phase: 'activating',
+    };
+    mocks.executeShellCommand
+      .mockResolvedValueOnce({
+        stdout: JSON.stringify(running),
+        stderr: '',
+        code: 0,
+      })
+      .mockResolvedValueOnce({
+        stdout: JSON.stringify({
+          success: true,
+          running: false,
+          phase: 'succeeded',
+        }),
+        stderr: '',
+        code: 0,
+      });
+
+    const onRunning = vi.fn();
+    const response = ForkopShellMethods.waitSubscriptionUpdateJob(
+      'job-1',
+      onRunning,
+    );
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(onRunning).toHaveBeenCalledExactlyOnceWith(running);
+
+    await vi.advanceTimersByTimeAsync(1500);
+    await expect(response).resolves.toMatchObject({
+      success: true,
+      data: { running: false, phase: 'succeeded' },
+    });
+  });
 });

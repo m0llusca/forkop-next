@@ -1923,7 +1923,7 @@ var workspaceStyles = `
   .fkp-workspace .fkp_monitoring-page__table-wrap {border:0;background:transparent}
   .fkp-workspace .fkp_monitoring-page__table tr {border:1px solid var(--next-line);border-radius:10px;background:var(--next-surface);padding:12px;margin-bottom:10px}
 }
-@media (max-width:720px) {
+@media (max-width:880px) {
   .fkp-workspace :is(#cbi-forkop-section,#cbi-forkop-server) :is(.cbi-section-table-titles,.cbi-section-table-row)>:is(:first-child,:nth-child(2),:nth-child(3)) {width:auto!important;min-width:0;white-space:normal;text-align:left!important}
   .fkp-workspace :is(#cbi-forkop-section,#cbi-forkop-server) tr[data-sid] input[type=checkbox] {margin:0!important;display:inline-block}
   #cbi-forkop.fkp-workspace ~ .cbi-page-actions {margin:-6px 0 20px;padding:12px 14px;justify-content:stretch}
@@ -3633,12 +3633,13 @@ function renderSubscriptionUpdateAction(section, subscriptionUpdating, onUpdateS
   if (!section.subscriptionSourceCount) {
     return void 0;
   }
-  return E(
+  const button = E(
     "button",
     {
       type: "button",
       class: "btn fkp_dashboard-page__outbound-section__subscription-update",
       "aria-label": _("Update subscriptions"),
+      "aria-busy": String(subscriptionUpdating),
       disabled: subscriptionUpdating ? true : void 0,
       click: (event) => {
         event.preventDefault();
@@ -3651,6 +3652,8 @@ function renderSubscriptionUpdateAction(section, subscriptionUpdating, onUpdateS
     },
     subscriptionUpdating ? [renderLoaderCircleIcon24(), _("Update subscriptions")] : _("Update subscriptions")
   );
+  button.setAttribute("data-dashboard-subscription", "");
+  return button;
 }
 function getLatencyTestLabel(latencyProgress) {
   const total = Math.trunc(Number(latencyProgress?.total ?? 0));
@@ -3664,6 +3667,80 @@ function getLatencyTestLabel(latencyProgress) {
     total
   )}/${total}`;
 }
+function jobStatusText(feedback) {
+  switch (feedback.state) {
+    case "starting":
+      return _("Starting\u2026");
+    case "checking":
+      return _("Checking status\u2026");
+    case "interrupted":
+      return feedback.jobId ? _("Status unavailable") : _("Start could not be confirmed");
+    case "expired":
+      return _("Result is no longer available");
+    case "failed":
+      return _("Failed");
+    case "done": {
+      const failed2 = feedback.latencyProgress?.failed;
+      return failed2 ? `${_("Completed with failures")} \xB7 ${failed2}` : _("Completed");
+    }
+    case "running":
+      switch (feedback.subscriptionPhase) {
+        case "queued":
+          return _("Queued");
+        case "waiting_for_lock":
+          return _("Waiting for another operation\u2026");
+        case "fetching":
+          return _("Downloading sources\u2026");
+        case "building":
+          return _("Preparing configuration\u2026");
+        case "activating":
+          return _("Activating connections\u2026");
+        default:
+          return _("In progress\u2026");
+      }
+  }
+}
+function renderJobStatus(kind, onCheckJob) {
+  const node = E("p", { hidden: true }, [
+    E("strong", {}, kind === "latency" ? _("Latency") : _("Subscriptions")),
+    " \xB7 ",
+    E("span", { role: "status" }),
+    " ",
+    E(
+      "button",
+      {
+        type: "button",
+        class: "btn",
+        hidden: true,
+        click: () => onCheckJob?.(kind)
+      },
+      _("Check status")
+    )
+  ]);
+  node.setAttribute("data-dashboard-job", kind);
+  return node;
+}
+function updateDashboardJobStatus(section, jobs, latencyFetching, subscriptionUpdating) {
+  for (const kind of ["latency", "subscription"]) {
+    const node = section.querySelector(
+      `[data-dashboard-job="${kind}"]`
+    );
+    const status = node?.querySelector('[role="status"]');
+    const check = node?.querySelector("button");
+    if (!node || !status || !check) continue;
+    const feedback = jobs?.[kind];
+    const message = feedback ? jobStatusText(feedback) : "";
+    const recheck = feedback?.state === "interrupted" && Boolean(feedback.jobId);
+    const primary = section.querySelector(
+      kind === "latency" ? "[data-latency-section]" : "[data-dashboard-subscription]"
+    );
+    if (primary)
+      primary.disabled = recheck || (kind === "latency" ? latencyFetching : subscriptionUpdating);
+    node.hidden = !feedback;
+    if (status.textContent !== message) status.textContent = message;
+    check.hidden = !recheck;
+  }
+}
 function renderDefaultState({
   section,
   onChooseOutbound,
@@ -3672,10 +3749,12 @@ function renderDefaultState({
   onShowPriorityInfo,
   onTestLatency,
   onUpdateSubscription,
+  onCheckJob,
   latencyFetching,
   latencyProgress,
   subscriptionUpdating,
-  selectorSwitchingTag
+  selectorSwitchingTag,
+  jobFeedback
 }) {
   function testLatency() {
     if (section.withTagSelect) {
@@ -3882,7 +3961,7 @@ function renderDefaultState({
     )
   ]);
   searchControls.hidden = rows.length <= 1;
-  return E(
+  const result = E(
     "div",
     {
       class: "fkp_dashboard-page__outbound-section",
@@ -3913,6 +3992,7 @@ function renderDefaultState({
                   type: "button",
                   class: "btn dashboard-sections-grid-item-test-latency fkp-next-primary-action",
                   "data-latency-section": section.sectionName,
+                  "aria-busy": String(latencyFetching),
                   disabled: latencyFetching ? true : void 0,
                   click: (event) => {
                     event.preventDefault();
@@ -3983,6 +4063,8 @@ function renderDefaultState({
           )
         ]
       ),
+      renderJobStatus("latency", onCheckJob),
+      renderJobStatus("subscription", onCheckJob),
       searchControls,
       ...section.subscriptionSourceCount ? [
         renderSourceEvidence(
@@ -3997,6 +4079,13 @@ function renderDefaultState({
       ])
     ]
   );
+  updateDashboardJobStatus(
+    result,
+    jobFeedback,
+    latencyFetching,
+    subscriptionUpdating
+  );
+  return result;
 }
 function renderSections(props) {
   if (props.failed) {
@@ -4090,6 +4179,20 @@ function render() {
         )
       ),
       E("div", { class: "fkp_dashboard-page__content" }, [
+        E("div", { id: "dashboard-sections-stale", hidden: true }, [
+          E(
+            "p",
+            { role: "status" },
+            _(
+              "Connection data could not be refreshed. Showing previous values."
+            )
+          ),
+          E(
+            "button",
+            { type: "button", class: "btn", id: "dashboard-sections-refresh" },
+            _("Refresh connections")
+          )
+        ]),
         // All outbounds
         E(
           "div",
@@ -4436,7 +4539,6 @@ var UI_ACTION_RPC_TIMEOUT_MS = 15e3;
 var UI_ACTION_TRANSIENT_RPC_GRACE_MS = 3e4;
 var SERVICE_ACTION_TIMEOUT_MS = 2 * 60 * 1e3;
 var SERVICE_ACTION_POLL_INTERVAL_MS = 1e3;
-var LATENCY_TEST_TIMEOUT_MS = 30 * 1e3;
 var LATENCY_TEST_POLL_INTERVAL_MS = 1e3;
 var COMPONENT_ACTION_RPC_TIMEOUT_MS = 15e3;
 var COMPONENT_ACTION_POLL_INTERVAL_MS = 1500;
@@ -4547,14 +4649,14 @@ function uiActionFailure(response, parsedResponse, fallback = _("Failed to execu
     error: parsedResponse?.message || response.stderr || fallback
   };
 }
-function createTransientRpcGraceTracker(graceMs) {
+function createTransientRpcGraceTracker(graceMs, isTransient = isTransientRpcError) {
   let failureStartedAt = 0;
   return {
     reset() {
       failureStartedAt = 0;
     },
     shouldContinue(error) {
-      if (!isTransientRpcError(error)) {
+      if (!isTransient(error)) {
         failureStartedAt = 0;
         return false;
       }
@@ -4564,6 +4666,23 @@ function createTransientRpcGraceTracker(graceMs) {
       return Date.now() - failureStartedAt < graceMs;
     }
   };
+}
+async function waitForDashboardJob(readStatus, interval, onRunning) {
+  const transientRpc = createTransientRpcGraceTracker(
+    UI_ACTION_TRANSIENT_RPC_GRACE_MS,
+    (error) => isTransientRpcError(error) || error === _("Operation timed out")
+  );
+  while (true) {
+    await sleep(interval);
+    const response = await readStatus();
+    if (!response.success) {
+      if (transientRpc.shouldContinue(response.error)) continue;
+      return response;
+    }
+    transientRpc.reset();
+    if (response.data.running !== true) return response;
+    onRunning?.(response.data);
+  }
 }
 var ForkopShellMethods = {
   checkDNSAvailable: async () => callBaseMethod(
@@ -4768,7 +4887,14 @@ var ForkopShellMethods = {
       timeout: UI_ACTION_RPC_TIMEOUT_MS
     });
     const parsedResponse = parseLatencyActionState(response);
-    if ((response.code ?? 0) !== 0 || !parsedResponse) {
+    if (parsedResponse?.message === "Latency test job was not found") {
+      return {
+        success: false,
+        jobMissing: true,
+        error: parsedResponse.message
+      };
+    }
+    if ((response.code ?? 0) !== 0 || typeof parsedResponse?.running !== "boolean") {
       return uiActionFailure(
         response,
         parsedResponse,
@@ -4780,30 +4906,11 @@ var ForkopShellMethods = {
       data: parsedResponse
     };
   },
-  waitLatencyTestJob: async (jobId, startedAt = Date.now()) => {
-    const transientRpc = createTransientRpcGraceTracker(
-      UI_ACTION_TRANSIENT_RPC_GRACE_MS
-    );
-    while (Date.now() - startedAt < LATENCY_TEST_TIMEOUT_MS) {
-      await sleep(LATENCY_TEST_POLL_INTERVAL_MS);
-      const response = await ForkopShellMethods.latencyTestStatus(jobId);
-      if (!response.success) {
-        if (transientRpc.shouldContinue(response.error)) {
-          continue;
-        }
-        return response;
-      }
-      transientRpc.reset();
-      if (response.data.running) {
-        continue;
-      }
-      return response;
-    }
-    return {
-      success: false,
-      error: _("Operation timed out")
-    };
-  },
+  waitLatencyTestJob: (jobId, onRunning) => waitForDashboardJob(
+    () => ForkopShellMethods.latencyTestStatus(jobId),
+    LATENCY_TEST_POLL_INTERVAL_MS,
+    onRunning
+  ),
   uiActionAck: async (kind, jobId) => {
     const response = await executeShellCommand({
       command: "/usr/bin/forkop",
@@ -4959,10 +5066,17 @@ var ForkopShellMethods = {
       timeout: SUBSCRIPTION_UPDATE_RPC_TIMEOUT_MS
     });
     const parsedResponse = parseSubscriptionUpdateJobState(response);
-    if ((response.code ?? 0) !== 0 || !parsedResponse) {
+    if (parsedResponse?.message === "Subscription update job was not found") {
       return {
         success: false,
-        error: response.stderr || _("Subscription update failed")
+        jobMissing: true,
+        error: parsedResponse.message
+      };
+    }
+    if ((response.code ?? 0) !== 0 || typeof parsedResponse?.running !== "boolean") {
+      return {
+        success: false,
+        error: parsedResponse?.message || response.stderr || _("Subscription update failed")
       };
     }
     return {
@@ -4970,26 +5084,11 @@ var ForkopShellMethods = {
       data: parsedResponse
     };
   },
-  waitSubscriptionUpdateJob: async (jobId) => {
-    const transientRpc = createTransientRpcGraceTracker(
-      UI_ACTION_TRANSIENT_RPC_GRACE_MS
-    );
-    while (true) {
-      await sleep(SUBSCRIPTION_UPDATE_POLL_INTERVAL_MS);
-      const response = await ForkopShellMethods.subscriptionUpdateStatus(jobId);
-      if (!response.success) {
-        if (transientRpc.shouldContinue(response.error)) {
-          continue;
-        }
-        return response;
-      }
-      transientRpc.reset();
-      if (response.data.running) {
-        continue;
-      }
-      return response;
-    }
-  }
+  waitSubscriptionUpdateJob: (jobId, onRunning) => waitForDashboardJob(
+    () => ForkopShellMethods.subscriptionUpdateStatus(jobId),
+    SUBSCRIPTION_UPDATE_POLL_INTERVAL_MS,
+    onRunning
+  )
 };
 
 // src/forkop/methods/custom/getDashboardSections.ts
@@ -6411,10 +6510,12 @@ var initialStore = {
   sectionsWidget: {
     loading: true,
     failed: false,
+    stale: false,
     latencyFetchingSections: {},
     latencyProgressSections: {},
     selectorSwitchingSections: {},
     subscriptionUpdatingSections: {},
+    jobFeedback: {},
     data: []
   },
   ...initialDiagnosticStore
@@ -6721,6 +6822,9 @@ function getLocalActionOverlay() {
 function isRunningAction(state) {
   return state.running === true;
 }
+function shouldRestoreDashboardJob(state, feedback) {
+  return isRunningAction(state) && !(state.job_id && feedback && state.job_id === feedback.jobId && (feedback.state === "done" || feedback.state === "failed" || feedback.state === "expired"));
+}
 function getEmptyUpdatesActions() {
   return {
     forkopCheck: { loading: false },
@@ -6803,18 +6907,24 @@ function applyActionState(actions = {}) {
   const updatesActions = getEmptyUpdatesActions();
   const diagnosticsActions = getEmptyDiagnosticsActions();
   for (const state of actions.subscription || []) {
-    if (isRunningAction(state) && state.section) {
+    if (state.section && shouldRestoreDashboardJob(
+      state,
+      current.sectionsWidget.jobFeedback[state.section]?.subscription
+    )) {
       subscriptionUpdatingSections[state.section] = true;
     }
   }
   for (const state of actions.latency || []) {
-    if (isRunningAction(state) && state.section) {
+    const feedback = current.sectionsWidget.jobFeedback[state.section]?.latency;
+    if (state.section && shouldRestoreDashboardJob(state, feedback)) {
       latencyFetchingSections[state.section] = true;
       const progress = normalizeLatencyProgress(state.progress);
-      if (progress) {
+      const previous = currentLatencyProgressSections[state.section];
+      const olderProgress = feedback && state.job_id === feedback.jobId && previous?.total === progress?.total && (previous?.completed ?? 0) > (progress?.completed ?? 0);
+      if (progress && !olderProgress) {
         latencyProgressSections[state.section] = progress;
-      } else if (currentLatencyProgressSections[state.section]) {
-        latencyProgressSections[state.section] = currentLatencyProgressSections[state.section];
+      } else if (previous) {
+        latencyProgressSections[state.section] = previous;
       }
     }
   }
@@ -7428,11 +7538,6 @@ function isActiveLuciTab(tabId) {
   );
 }
 
-// src/forkop/helpers/restoredActionLoading.ts
-function shouldShowLoadingForRestoredAction(state) {
-  return state.running === true;
-}
-
 // src/forkop/helpers/serviceAvailability.ts
 function getServiceAvailability({
   loading: loading2,
@@ -7465,10 +7570,14 @@ var dashboardMountId = 0;
 var dashboardDataUpdatesStarted = false;
 var dashboardDataUpdatesId = 0;
 var pageUnloading = false;
-var followedSubscriptionJobs = /* @__PURE__ */ new Set();
-var followedLatencyJobs = /* @__PURE__ */ new Set();
-var handledSubscriptionJobs = /* @__PURE__ */ new Set();
-var handledLatencyJobs = /* @__PURE__ */ new Set();
+var followedJobs = {
+  latency: /* @__PURE__ */ new Set(),
+  subscription: /* @__PURE__ */ new Set()
+};
+var handledJobs = {
+  latency: /* @__PURE__ */ new Set(),
+  subscription: /* @__PURE__ */ new Set()
+};
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", () => {
     pageUnloading = true;
@@ -7487,7 +7596,7 @@ async function fetchDashboardSectionsOnce(mountId) {
     sectionsWidget: {
       ...prev,
       failed: false,
-      loading: prev.loading && !hasRenderedData
+      loading: !hasRenderedData
     }
   });
   try {
@@ -7504,6 +7613,7 @@ async function fetchDashboardSectionsOnce(mountId) {
         ...current,
         loading: false,
         failed: false,
+        stale: false,
         data
       }
     });
@@ -7519,6 +7629,7 @@ async function fetchDashboardSectionsOnce(mountId) {
         ...current,
         loading: false,
         failed: current.data.length === 0,
+        stale: current.data.length > 0,
         data: current.data
       }
     });
@@ -7555,6 +7666,8 @@ function setSubscriptionUpdating(sectionName, updating, local = false) {
     setLocalSubscriptionAction(sectionName, updating && local);
   }
   const sectionsWidget = store.get().sectionsWidget;
+  if (Boolean(sectionsWidget.subscriptionUpdatingSections[sectionName]) === updating)
+    return;
   const subscriptionUpdatingSections = {
     ...sectionsWidget.subscriptionUpdatingSections
   };
@@ -7587,11 +7700,19 @@ function setSelectorSwitching(sectionName, tag) {
     }
   });
 }
+function sameLatencyProgress(left, right) {
+  return left?.completed === right?.completed && left?.total === right?.total && left?.failed === right?.failed;
+}
 function setLatencyFetching(sectionName, fetching, local = false, progress) {
   if (local || !fetching) {
     setLocalLatencyAction(sectionName, fetching && local);
   }
   const sectionsWidget = store.get().sectionsWidget;
+  if (Boolean(sectionsWidget.latencyFetchingSections[sectionName]) === fetching && (!progress || sameLatencyProgress(
+    sectionsWidget.latencyProgressSections[sectionName],
+    progress
+  )))
+    return;
   const latencyFetchingSections = {
     ...sectionsWidget.latencyFetchingSections
   };
@@ -7615,132 +7736,176 @@ function setLatencyFetching(sectionName, fetching, local = false, progress) {
     }
   });
 }
-async function completeSubscriptionUpdateJob(jobId, sectionName, response) {
-  if (pageUnloading) {
-    setSubscriptionUpdating(sectionName, false);
-    return;
-  }
-  if (jobId && handledSubscriptionJobs.has(jobId)) {
-    setSubscriptionUpdating(sectionName, false);
-    return;
-  }
-  const shouldNotify = jobId ? shouldNotifyOwnedUiAction("subscription", jobId) : false;
-  const failed2 = !response.success || response.data.success === false;
-  const message = response.success ? response.data.message || _("Failed to update subscriptions") : response.error || _("Failed to update subscriptions");
-  if (failed2 && isTransientRpcError(message)) {
-    void refreshRuntimeUiState({ force: true });
-    return;
-  }
-  if (jobId) {
-    handledSubscriptionJobs.add(jobId);
-  }
-  setSubscriptionUpdating(sectionName, false);
-  if (jobId && response.success) {
-    void ForkopShellMethods.uiActionAck("subscription", jobId);
-  }
-  if (failed2) {
-    if (shouldNotify) {
-      showToast(_("Failed to update subscriptions"), "error");
-    }
-    return;
-  }
-  if (shouldNotify) {
-    showToast(_("Subscriptions updated"), "success");
-  }
-  void fetchDashboardSections({ force: true });
-  void fetchServicesInfo();
+var lastDashboardJob = {
+  latency: /* @__PURE__ */ new Map(),
+  subscription: /* @__PURE__ */ new Map()
+};
+function dashboardJobOrder(jobId, state) {
+  const timestamp = /^(\d+)-(\d+)$/.exec(jobId);
+  return {
+    jobId,
+    startedAt: timestamp ? Number(timestamp[1]) : state?.started_at ?? 0,
+    tick: Number(timestamp?.[2] ?? 0),
+    updatedAt: state?.updated_at ?? 0
+  };
 }
-async function followSubscriptionUpdateState(state) {
-  const jobId = state.job_id;
-  const sectionName = state.section || "";
-  if (!jobId || !sectionName || followedSubscriptionJobs.has(jobId)) {
+function compareDashboardJobs(left, right) {
+  return left.startedAt - right.startedAt || left.tick - right.tick || left.updatedAt - right.updatedAt || left.jobId.localeCompare(right.jobId);
+}
+function rememberDashboardJob(kind, sectionName, order, local = false) {
+  const jobs = lastDashboardJob[kind];
+  const previous = jobs.get(sectionName);
+  if (previous?.order.jobId === order.jobId) {
+    if (compareDashboardJobs(order, previous.order) > 0)
+      jobs.set(sectionName, { order, local: previous.local || local });
+  } else {
+    jobs.set(sectionName, { order, local });
+  }
+}
+function setJobFeedback(kind, sectionName, feedback) {
+  const sectionsWidget = store.get().sectionsWidget;
+  const current = sectionsWidget.jobFeedback[sectionName]?.[kind];
+  if (current?.state === feedback.state && current.jobId === feedback.jobId && current.subscriptionPhase === feedback.subscriptionPhase && sameLatencyProgress(current.latencyProgress, feedback.latencyProgress))
     return;
-  }
-  if (!state.running && handledSubscriptionJobs.has(jobId)) {
-    return;
-  }
-  followedSubscriptionJobs.add(jobId);
-  if (shouldShowLoadingForRestoredAction(state)) {
-    setSubscriptionUpdating(sectionName, true);
-  }
-  try {
-    const response = state.running ? await ForkopShellMethods.waitSubscriptionUpdateJob(jobId) : {
-      success: true,
-      data: state
-    };
-    await completeSubscriptionUpdateJob(jobId, sectionName, response);
-  } catch (error) {
-    logger.error("[DASHBOARD]", "followSubscriptionUpdateState failed", error);
-    if (!pageUnloading) {
-      const message = error instanceof Error ? error.message : _("Failed to update subscriptions");
-      setSubscriptionUpdating(sectionName, false);
-      if (!isTransientRpcError(message)) {
-        showToast(_("Failed to update subscriptions"), "error");
+  store.set({
+    sectionsWidget: {
+      ...sectionsWidget,
+      jobFeedback: {
+        ...sectionsWidget.jobFeedback,
+        [sectionName]: {
+          ...sectionsWidget.jobFeedback[sectionName],
+          [kind]: feedback
+        }
       }
     }
-  } finally {
-    followedSubscriptionJobs.delete(jobId);
-  }
+  });
 }
-async function completeLatencyTestJob(jobId, sectionName) {
-  setLatencyFetching(sectionName, false);
-  if (pageUnloading) {
-    return;
+function updateRunningJob(kind, sectionName, jobId, state) {
+  rememberDashboardJob(kind, sectionName, dashboardJobOrder(jobId, state));
+  if (kind === "latency") {
+    const progress = state && "progress" in state ? state.progress : void 0;
+    const widget = store.get().sectionsWidget;
+    const previous = widget.latencyProgressSections[sectionName];
+    const olderProgress = widget.jobFeedback[sectionName]?.latency?.jobId === jobId && progress && previous?.total === progress.total && previous.completed > progress.completed;
+    setLatencyFetching(
+      sectionName,
+      true,
+      false,
+      olderProgress ? previous : progress
+    );
+  } else {
+    setSubscriptionUpdating(sectionName, true);
   }
-  if (jobId && handledLatencyJobs.has(jobId)) {
-    return;
-  }
-  if (jobId) {
-    handledLatencyJobs.add(jobId);
-  }
-  if (jobId) {
-    void ForkopShellMethods.uiActionAck("latency", jobId);
-  }
-  void fetchDashboardSections({ force: true });
+  setJobFeedback(kind, sectionName, {
+    state: "running",
+    jobId,
+    subscriptionPhase: state && "phase" in state ? state.phase : void 0
+  });
 }
-async function followLatencyTestState(state) {
-  const jobId = state.job_id;
-  const sectionName = state.section || "";
-  if (!jobId || !sectionName || followedLatencyJobs.has(jobId)) {
+function clearJobBusy(kind, sectionName) {
+  if (kind === "latency") setLatencyFetching(sectionName, false);
+  else setSubscriptionUpdating(sectionName, false);
+}
+function finishDashboardJob(kind, sectionName, jobId, state) {
+  if (handledJobs[kind].has(jobId)) return;
+  rememberDashboardJob(kind, sectionName, dashboardJobOrder(jobId, state));
+  clearJobBusy(kind, sectionName);
+  if (pageUnloading) return;
+  handledJobs[kind].add(jobId);
+  const done = state.success === true;
+  setJobFeedback(kind, sectionName, {
+    jobId,
+    state: done ? "done" : "failed",
+    latencyProgress: "progress" in state ? state.progress : void 0
+  });
+  void ForkopShellMethods.uiActionAck(kind, jobId);
+  if (kind === "subscription" && shouldNotifyOwnedUiAction(kind, jobId)) {
+    if (done) showToast(_("Subscriptions updated"), "success");
+    else showToast(_("Failed to update subscriptions"), "error");
+  }
+  if (done || kind === "latency") void fetchDashboardSections({ force: true });
+  if (done && kind === "subscription") void fetchServicesInfo();
+}
+async function followDashboardJob(kind, sectionName, jobId, reported) {
+  if (handledJobs[kind].has(jobId)) return;
+  const getFeedback = () => store.get().sectionsWidget.jobFeedback[sectionName]?.[kind];
+  const ownsSection = () => getFeedback()?.jobId === jobId;
+  rememberDashboardJob(
+    kind,
+    sectionName,
+    dashboardJobOrder(jobId, reported),
+    !reported && getFeedback()?.state === "starting"
+  );
+  if (reported?.running === false) {
+    finishDashboardJob(kind, sectionName, jobId, reported);
     return;
   }
-  if (!state.running && handledLatencyJobs.has(jobId)) {
-    return;
-  }
-  followedLatencyJobs.add(jobId);
-  if (shouldShowLoadingForRestoredAction(state)) {
-    setLatencyFetching(sectionName, true);
+  if (followedJobs[kind].has(jobId)) return;
+  followedJobs[kind].add(jobId);
+  const onRunning = (state) => {
+    if (ownsSection() && !handledJobs[kind].has(jobId))
+      updateRunningJob(kind, sectionName, jobId, state);
+  };
+  if (reported?.running === true)
+    updateRunningJob(kind, sectionName, jobId, reported);
+  else if (!reported) {
+    setJobFeedback(kind, sectionName, { state: "checking", jobId });
+    if (kind === "latency") setLatencyFetching(sectionName, true);
+    else setSubscriptionUpdating(sectionName, true);
   }
   try {
-    if (state.running) {
-      await ForkopShellMethods.waitLatencyTestJob(jobId);
+    const response = kind === "latency" ? await ForkopShellMethods.waitLatencyTestJob(jobId, onRunning) : await ForkopShellMethods.waitSubscriptionUpdateJob(jobId, onRunning);
+    if (!ownsSection() || handledJobs[kind].has(jobId)) return;
+    if (response.success) {
+      finishDashboardJob(kind, sectionName, jobId, response.data);
+    } else {
+      clearJobBusy(kind, sectionName);
+      if (pageUnloading) return;
+      setJobFeedback(kind, sectionName, {
+        jobId,
+        state: response.jobMissing ? "expired" : "interrupted"
+      });
+      if (response.jobMissing) handledJobs[kind].add(jobId);
     }
-    await completeLatencyTestJob(jobId, sectionName);
   } catch (error) {
-    logger.error("[DASHBOARD]", "followLatencyTestState failed", error);
-    if (!pageUnloading) {
-      setLatencyFetching(sectionName, false);
+    logger.error("[DASHBOARD]", "Could not read dashboard job status", error);
+    if (ownsSection() && !handledJobs[kind].has(jobId)) {
+      clearJobBusy(kind, sectionName);
+      if (!pageUnloading)
+        setJobFeedback(kind, sectionName, { jobId, state: "interrupted" });
     }
   } finally {
-    followedLatencyJobs.delete(jobId);
+    followedJobs[kind].delete(jobId);
   }
 }
+function isRelevantReportedJob(kind, section, order, state) {
+  const feedback = store.get().sectionsWidget.jobFeedback[section]?.[kind];
+  if (feedback?.state === "starting") return false;
+  if (feedback?.jobId === order.jobId)
+    return feedback.state !== "interrupted" || state.running === false;
+  const last = lastDashboardJob[kind].get(section);
+  if (last?.local && (feedback?.state === "checking" || feedback?.state === "running" || feedback?.state === "interrupted"))
+    return false;
+  return !last || compareDashboardJobs(order, last.order) > 0;
+}
 function followDashboardActionsFromUiState(uiState) {
-  for (const state of uiState.actions.subscription || []) {
-    if (state.running || state.job_id && state.section) {
-      void followSubscriptionUpdateState(state);
-    } else if (state.job_id && !handledSubscriptionJobs.has(state.job_id)) {
-      handledSubscriptionJobs.add(state.job_id);
-      void ForkopShellMethods.uiActionAck("subscription", state.job_id);
+  for (const kind of ["subscription", "latency"]) {
+    const latest = /* @__PURE__ */ new Map();
+    for (const state of uiState.actions[kind] || []) {
+      if (!state.job_id || handledJobs[kind].has(state.job_id)) continue;
+      if (state.section) {
+        const order = dashboardJobOrder(state.job_id, state);
+        if (!isRelevantReportedJob(kind, state.section, order, state)) continue;
+        const current = latest.get(state.section);
+        if (!current || compareDashboardJobs(order, current.order) > 0)
+          latest.set(state.section, { order, state });
+      } else if (state.running === false) {
+        handledJobs[kind].add(state.job_id);
+        void ForkopShellMethods.uiActionAck(kind, state.job_id);
+      }
     }
-  }
-  for (const state of uiState.actions.latency || []) {
-    if (state.running || state.job_id && state.section) {
-      void followLatencyTestState(state);
-    } else if (state.job_id && !handledLatencyJobs.has(state.job_id)) {
-      handledLatencyJobs.add(state.job_id);
-      void ForkopShellMethods.uiActionAck("latency", state.job_id);
-    }
+    for (const [section, { order, state }] of latest)
+      void followDashboardJob(kind, section, order.jobId, state);
   }
 }
 function startActionStateWatcher() {
@@ -7976,6 +8141,18 @@ function syncDashboardServiceAvailability() {
   container?.classList.toggle("fkp_dashboard-page--service-stopped", stopped);
   if (availability !== "running") {
     stopDashboardDataUpdates();
+    if (availability === "unavailable") {
+      const sectionsWidget = store.get().sectionsWidget;
+      const hasData = sectionsWidget.data.length > 0;
+      store.set({
+        sectionsWidget: {
+          ...sectionsWidget,
+          loading: false,
+          failed: !hasData,
+          stale: hasData
+        }
+      });
+    }
     return;
   }
   startDashboardDataUpdates();
@@ -8016,18 +8193,18 @@ function getInitialLatencyProgress(latencyType, tag) {
   }
 }
 async function handleTestLatency(latencyType, sectionName, tag, timeout) {
-  if (store.get().sectionsWidget.latencyFetchingSections[sectionName]) {
+  const widget = store.get().sectionsWidget;
+  const feedback = widget.jobFeedback[sectionName]?.latency;
+  if (widget.latencyFetchingSections[sectionName] || feedback?.state === "interrupted" && feedback.jobId) {
     return;
   }
+  setJobFeedback("latency", sectionName, { state: "starting" });
   setLatencyFetching(
     sectionName,
     true,
     true,
     getInitialLatencyProgress(latencyType, tag)
   );
-  let jobId = "";
-  let ownsJobFollow = false;
-  let completed = false;
   try {
     const startResponse = await ForkopShellMethods.latencyTestStart(
       latencyType,
@@ -8038,24 +8215,13 @@ async function handleTestLatency(latencyType, sectionName, tag, timeout) {
     if (!startResponse.success) {
       throw new Error(startResponse.error);
     }
-    jobId = startResponse.data.job_id;
-    if (followedLatencyJobs.has(jobId)) {
-      completed = true;
-      return;
-    }
-    followedLatencyJobs.add(jobId);
-    ownsJobFollow = true;
-    await ForkopShellMethods.waitLatencyTestJob(jobId);
-    await completeLatencyTestJob(jobId, sectionName);
-    completed = true;
+    await followDashboardJob("latency", sectionName, startResponse.data.job_id);
   } catch (error) {
     logger.error("[DASHBOARD]", "handleTestLatency: failed", error);
-  } finally {
-    if (ownsJobFollow) {
-      followedLatencyJobs.delete(jobId);
-    }
-    if (!completed) {
-      setLatencyFetching(sectionName, false);
+    setLatencyFetching(sectionName, false);
+    if (!pageUnloading) {
+      setJobFeedback("latency", sectionName, { state: "interrupted" });
+      void refreshRuntimeUiState({ force: true });
     }
   }
 }
@@ -8509,13 +8675,14 @@ function handleShowPriorityInfo(outbound) {
   );
 }
 async function handleUpdateSubscription(section) {
-  if (store.get().sectionsWidget.subscriptionUpdatingSections[section.sectionName]) {
+  const widget = store.get().sectionsWidget;
+  const feedback = widget.jobFeedback[section.sectionName]?.subscription;
+  if (widget.subscriptionUpdatingSections[section.sectionName] || feedback?.state === "interrupted" && feedback.jobId) {
     return;
   }
+  setJobFeedback("subscription", section.sectionName, { state: "starting" });
   setSubscriptionUpdating(section.sectionName, true, true);
   window.dispatchEvent(new CustomEvent("forkop:source-pool-changed"));
-  let jobId = "";
-  let ownsJobFollow = false;
   try {
     const startResponse = await ForkopShellMethods.subscriptionUpdateStart(
       section.sectionName
@@ -8523,27 +8690,17 @@ async function handleUpdateSubscription(section) {
     if (!startResponse.success) {
       throw new Error(startResponse.error);
     }
-    jobId = startResponse.data.job_id;
+    const jobId = startResponse.data.job_id;
     markUiActionOwned("subscription", jobId);
-    if (followedSubscriptionJobs.has(jobId)) {
-      return;
-    }
-    followedSubscriptionJobs.add(jobId);
-    ownsJobFollow = true;
-    const response = await ForkopShellMethods.waitSubscriptionUpdateJob(jobId);
-    await completeSubscriptionUpdateJob(jobId, section.sectionName, response);
+    await followDashboardJob("subscription", section.sectionName, jobId);
   } catch (error) {
     logger.error("[DASHBOARD]", "handleUpdateSubscription: failed", error);
+    setSubscriptionUpdating(section.sectionName, false);
     if (!pageUnloading) {
-      const message = error instanceof Error ? error.message : _("Failed to update subscriptions");
-      setSubscriptionUpdating(section.sectionName, false);
-      if (!isTransientRpcError(message)) {
-        showToast(_("Failed to update subscriptions"), "error");
-      }
-    }
-  } finally {
-    if (ownsJobFollow) {
-      followedSubscriptionJobs.delete(jobId);
+      setJobFeedback("subscription", section.sectionName, {
+        state: "interrupted"
+      });
+      void refreshRuntimeUiState({ force: true });
     }
   }
 }
@@ -8556,7 +8713,7 @@ function shallowRecordEqual(left, right) {
   return leftKeys.every((key) => left[key] === right[key]);
 }
 function canUpdateLatencyProgressInline(prev, next) {
-  return prev.loading === next.loading && prev.failed === next.failed && prev.data === next.data && shallowRecordEqual(
+  return prev.loading === next.loading && prev.failed === next.failed && prev.stale === next.stale && prev.data === next.data && shallowRecordEqual(
     prev.latencyFetchingSections,
     next.latencyFetchingSections
   ) && shallowRecordEqual(
@@ -8579,11 +8736,24 @@ function updateLatencyProgressInline(sectionsWidget) {
   if (!container) {
     return false;
   }
+  const sectionNodes = Array.from(
+    container.querySelectorAll("[data-connection-section]")
+  );
   for (const section of sectionsWidget.data) {
+    const node = sectionNodes.find(
+      (item) => item.dataset.connectionSection === section.sectionName
+    );
+    if (!node) return false;
+    updateDashboardJobStatus(
+      node,
+      sectionsWidget.jobFeedback[section.sectionName],
+      Boolean(sectionsWidget.latencyFetchingSections[section.sectionName]),
+      Boolean(sectionsWidget.subscriptionUpdatingSections[section.sectionName])
+    );
     if (!sectionsWidget.latencyFetchingSections[section.sectionName]) {
       continue;
     }
-    const button = findLatencyTestButton(container, section.sectionName);
+    const button = findLatencyTestButton(node, section.sectionName);
     const label = button?.querySelector(
       `.${LATENCY_TEST_BUTTON_LABEL_CLASS}`
     );
@@ -8606,6 +8776,13 @@ async function renderSectionsWidget() {
   if (!container) {
     return;
   }
+  const stale = document.getElementById("dashboard-sections-stale");
+  if (stale) stale.hidden = !sectionsWidget.stale;
+  const refresh = document.getElementById("dashboard-sections-refresh");
+  if (refresh)
+    refresh.onclick = () => {
+      void fetchDashboardSections({ force: true });
+    };
   if (sectionsWidget.loading || sectionsWidget.failed) {
     const renderedWidget = renderSections({
       loading: sectionsWidget.loading,
@@ -8650,6 +8827,12 @@ async function renderSectionsWidget() {
       subscriptionUpdating: Boolean(
         sectionsWidget.subscriptionUpdatingSections[section.sectionName]
       ),
+      jobFeedback: sectionsWidget.jobFeedback[section.sectionName],
+      onCheckJob: (kind) => {
+        const feedback = store.get().sectionsWidget.jobFeedback[section.sectionName]?.[kind];
+        if (feedback?.state === "interrupted" && feedback.jobId)
+          void followDashboardJob(kind, section.sectionName, feedback.jobId);
+      },
       selectorSwitchingTag: sectionsWidget.selectorSwitchingSections[section.sectionName],
       onTestLatency: (tag) => {
         if (section.withTagSelect) {
@@ -8687,7 +8870,16 @@ async function renderSectionsWidget() {
     })
   );
   return preserveScrollForPage(() => {
-    replaceSectionsPreservingSearch(container, renderedWidgets);
+    replaceSectionsPreservingSearch(
+      container,
+      renderedWidgets.length ? renderedWidgets : [
+        E(
+          "p",
+          { role: "status" },
+          _("No outgoing connections to display.")
+        )
+      ]
+    );
   });
 }
 async function renderBandwidthWidget() {
@@ -12558,6 +12750,7 @@ var servicesInfoStateUnsubscribe = null;
 var servicesInfoRefreshPromise = null;
 var followedServiceActionJobs = /* @__PURE__ */ new Set();
 var handledServiceActionJobs = /* @__PURE__ */ new Set();
+var unconfirmedServiceActionJobs = /* @__PURE__ */ new Set();
 function sleep2(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -12602,27 +12795,6 @@ function isLocalMutatingServiceActionLoading() {
 function isMutatingServiceActionLoading() {
   return isLocalMutatingServiceActionLoading() || isServiceTransitionStatus(store.get().servicesInfoWidget.data.forkopStatus);
 }
-function getForkopStatusText(running, enabled) {
-  if (running) {
-    return enabled ? "running & enabled" : "running but disabled";
-  }
-  return enabled ? "stopped but enabled" : "stopped & disabled";
-}
-function setDisplayedForkopRunning(running) {
-  const servicesInfoWidget = store.get().servicesInfoWidget;
-  const enabled = Boolean(servicesInfoWidget.data.forkopEnabled);
-  store.set({
-    servicesInfoWidget: {
-      ...servicesInfoWidget,
-      loading: false,
-      data: {
-        ...servicesInfoWidget.data,
-        forkopRunning: running ? 1 : 0,
-        forkopStatus: getForkopStatusText(running, enabled)
-      }
-    }
-  });
-}
 async function refreshDiagnosticServicesInfo({
   force = false,
   mountId = diagnosticMountId,
@@ -12659,11 +12831,8 @@ async function refreshDiagnosticServicesInfo({
 async function waitForForkopRunningState(expectedRunning) {
   const startedAt = Date.now();
   while (Date.now() - startedAt < SERVICE_ACTION_STATUS_TIMEOUT_MS) {
-    await refreshDiagnosticServicesInfo({ force: true, allowInactive: true });
-    const forkopRunning = Boolean(
-      store.get().servicesInfoWidget.data.forkopRunning
-    );
-    if (forkopRunning === expectedRunning) {
+    const status = await ForkopShellMethods.getStatus();
+    if (status.success && status.data.running === (expectedRunning ? 1 : 0)) {
       return true;
     }
     await sleep2(SERVICE_STATUS_REFRESH_INTERVAL_MS);
@@ -12690,37 +12859,69 @@ function stopServiceActionStateWatcher() {
 function isVisibleServiceRuntimeAction(action) {
   return action === "restart" || action === "start" || action === "stop";
 }
-function setServiceActionStateLoading(state, loading2) {
-  if (!isVisibleServiceRuntimeAction(state.action)) {
+async function followServiceAction({
+  jobId,
+  action,
+  observedState,
+  expectedRunning
+}) {
+  if (followedServiceActionJobs.has(jobId) || handledServiceActionJobs.has(jobId)) {
     return;
   }
-  setDiagnosticActionLoading(state.action, loading2);
-}
-async function followServiceActionState(state) {
-  const jobId = state.job_id;
-  if (!jobId || followedServiceActionJobs.has(jobId)) {
-    return;
-  }
-  if (!state.running && handledServiceActionJobs.has(jobId)) {
-    return;
-  }
+  let terminal = false;
   followedServiceActionJobs.add(jobId);
-  if (state.running) {
-    setServiceActionStateLoading(state, true);
+  if (observedState?.running !== false && isVisibleServiceRuntimeAction(action)) {
+    setDiagnosticActionLoading(action, true);
   }
   try {
-    if (state.running) {
-      await ForkopShellMethods.waitServiceActionJob(jobId);
+    let state = observedState;
+    if (state?.running !== false) {
+      const result = await ForkopShellMethods.waitServiceActionJob(jobId);
+      if (result.success) {
+        state = result.data;
+      } else {
+        state = getCachedRuntimeUiState()?.actions.service.find(
+          (job) => job.job_id === jobId && job.running === false
+        );
+        if (!state) {
+          throw new Error(result.error);
+        }
+      }
+    }
+    if (state.kind !== "service" || state.action !== action || state.running !== false || typeof state.success !== "boolean" || state.job_id && state.job_id !== jobId) {
+      throw new Error("Service action terminal state was not reported");
+    }
+    terminal = true;
+    if (!state.success) {
+      logger.error("[DIAGNOSTIC]", "Service action failed", state.message);
+      showToast(_("Service action failed"), "error");
+    } else if (expectedRunning !== void 0 && !await waitForForkopRunningState(expectedRunning)) {
+      throw new Error("Expected service runtime state was not reported");
     }
   } catch (error) {
-    logger.error("[DIAGNOSTIC]", "followServiceActionState failed", error);
+    logger.error("[DIAGNOSTIC]", "followServiceAction failed", error);
+    if (!unconfirmedServiceActionJobs.has(jobId)) {
+      unconfirmedServiceActionJobs.add(jobId);
+      showToast(_("Could not confirm service action status"), "error");
+    }
   } finally {
-    handledServiceActionJobs.add(jobId);
-    setServiceActionStateLoading(state, false);
-    await refreshDiagnosticServicesInfo({ force: true, allowInactive: true });
-    void ForkopShellMethods.uiActionAck("service", jobId);
+    if (isVisibleServiceRuntimeAction(action)) {
+      if (terminal) {
+        setDiagnosticActionLoading(action, false);
+      } else {
+        setLocalServiceAction(action, false);
+      }
+    }
+    if (terminal) {
+      handledServiceActionJobs.add(jobId);
+      unconfirmedServiceActionJobs.delete(jobId);
+      void ForkopShellMethods.uiActionAck("service", jobId);
+      if (!store.get().diagnosticsRunAction.loading) {
+        resetDiagnosticsChecks();
+      }
+      await refreshDiagnosticServicesInfo({ force: true, allowInactive: true });
+    }
     followedServiceActionJobs.delete(jobId);
-    resetDiagnosticsChecks();
   }
 }
 function followServiceActionsFromUiState(uiState) {
@@ -12729,7 +12930,11 @@ function followServiceActionsFromUiState(uiState) {
   }
   for (const action of uiState.actions.service || []) {
     if (action.job_id) {
-      void followServiceActionState(action);
+      void followServiceAction({
+        action: action.action,
+        jobId: action.job_id,
+        observedState: action
+      });
     }
   }
 }
@@ -12902,58 +13107,30 @@ function renderDiagnosticRunActionWidget() {
 }
 async function handleServiceRuntimeAction({
   action,
-  expectedRunning,
-  optimisticRunning
+  expectedRunning
 }) {
   setDiagnosticActionLoading(action, true, true);
-  let jobId = "";
-  let ownsJobFollow = false;
-  let delegatedToWatcher = false;
-  if (optimisticRunning !== void 0) {
-    setDisplayedForkopRunning(optimisticRunning);
-  }
   try {
     const startResponse = await ForkopShellMethods.serviceActionStart(action);
     if (!startResponse.success) {
       throw new Error(startResponse.error);
     }
-    jobId = startResponse.data.job_id;
-    if (followedServiceActionJobs.has(jobId)) {
-      delegatedToWatcher = true;
-      return;
-    }
-    followedServiceActionJobs.add(jobId);
-    ownsJobFollow = true;
-    const result = await ForkopShellMethods.waitServiceActionJob(jobId);
-    if (!result.success) {
-      throw new Error(result.error);
-    }
-    if (result.data.success === false) {
-      throw new Error(result.data.message || _("Service action failed"));
-    }
-    await waitForForkopRunningState(expectedRunning);
+    await followServiceAction({
+      jobId: startResponse.data.job_id,
+      action,
+      expectedRunning
+    });
   } catch (e) {
     logger.error("[DIAGNOSTIC]", `handleServiceRuntimeAction(${action})`, e);
-  } finally {
-    if (!delegatedToWatcher) {
-      if (ownsJobFollow) {
-        followedServiceActionJobs.delete(jobId);
-      }
-      setDiagnosticActionLoading(action, false);
-      await refreshDiagnosticServicesInfo({ force: true, allowInactive: true });
-      if (jobId) {
-        handledServiceActionJobs.add(jobId);
-        void ForkopShellMethods.uiActionAck("service", jobId);
-      }
-      resetDiagnosticsChecks();
-    }
+    showToast(_("Service action failed"), "error");
+    setDiagnosticActionLoading(action, false);
+    await refreshDiagnosticServicesInfo({ force: true, allowInactive: true });
   }
 }
 async function handleRestart() {
   await handleServiceRuntimeAction({
     action: "restart",
-    expectedRunning: true,
-    optimisticRunning: false
+    expectedRunning: true
   });
 }
 async function handleStart() {
@@ -13271,22 +13448,12 @@ function persistDiagnosticRunProgress({
     diagnosticsChecks: store.get().diagnosticsChecks
   });
 }
-function setDiagnosticCheckLoading(code) {
-  const meta = DIAGNOSTICS_CHECKS_MAP[code];
-  const diagnosticsChecks = store.get().diagnosticsChecks;
-  const other = diagnosticsChecks.filter((item) => item.code !== code);
-  store.set({
-    diagnosticsChecks: [
-      ...other,
-      {
-        order: meta.order,
-        code: meta.code,
-        title: meta.title,
-        description: _("Checking, please wait"),
-        state: "loading",
-        items: []
-      }
-    ]
+function setDiagnosticCheckState(code, state) {
+  updateCheckStore({
+    ...DIAGNOSTICS_CHECKS_MAP[code],
+    description: state === "loading" ? _("Checking, please wait") : _("Cannot receive checks result"),
+    state,
+    items: []
   });
 }
 function getDiagnosticRunners(providerOptions) {
@@ -13332,7 +13499,7 @@ async function runChecks({ resume } = {}) {
     const runners = getDiagnosticRunners(providerOptions);
     for (let index = nextRunnerIndex; index < runners.length; index += 1) {
       const runner = runners[index];
-      setDiagnosticCheckLoading(runner.code);
+      setDiagnosticCheckState(runner.code, "loading");
       persistDiagnosticRunProgress({
         providerOptions,
         nextRunnerIndex: index
@@ -13340,6 +13507,10 @@ async function runChecks({ resume } = {}) {
       try {
         await runner.run();
       } catch (e) {
+        const row = store.get().diagnosticsChecks.find((item) => item.code === runner.code);
+        if (row?.state === "loading") {
+          setDiagnosticCheckState(runner.code, "error");
+        }
         logger.error(
           "[DIAGNOSTIC]",
           `runChecks - ${runner.run.name} failed`,
@@ -13831,6 +14002,11 @@ function render3() {
           ])
         ]),
         E(
+          "p",
+          { id: "monitoring-freshness", role: "status", hidden: true },
+          ""
+        ),
+        E(
           "div",
           { id: "monitoring-connections", class: "fkp_monitoring-page__body" },
           [
@@ -13850,13 +14026,14 @@ function render3() {
 
 // src/forkop/tabs/monitoring/initController.ts
 function normalizeConnectionsPayload(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return {};
+  if (!value || typeof value !== "object" || !("connections" in value) || value.connections !== null && !Array.isArray(value.connections)) {
+    throw new Error("Invalid connection snapshot");
   }
   return value;
 }
 var RENDER_INTERVAL_MS = 500;
 var CONNECTIONS_RPC_POLL_INTERVAL_MS = 1500;
+var CONNECTIONS_SOCKET_IDLE_MS = 5e3;
 var CLOSED_CONNECTION_LIMIT = 300;
 var ALL_FILTER_VALUE = "all";
 var dependencies = {};
@@ -13867,6 +14044,7 @@ var monitoringControllerInitialized = false;
 var serviceStateUnsubscribe = null;
 var renderTimer = null;
 var connectionsPollTimer = null;
+var connectionsSocketTimer = null;
 var connectionsSocketUrl = "";
 var connectionsUpdatesId = 0;
 var renderSkippedForSelection = false;
@@ -14318,7 +14496,7 @@ function renderControls() {
   setButtonActive(closedButton, activeTab === "closed");
   if (closeAllButton) {
     closeAllButton.replaceChildren(renderXIcon24());
-    closeAllButton.disabled = serviceAvailability === "stopped" || activeConnections.size === 0 || closingAll;
+    closeAllButton.disabled = serviceAvailability === "stopped" || failed || activeConnections.size === 0 || closingAll;
   }
   if (pauseToggleButton) {
     const title = monitoringPaused ? _("Resume updates") : _("Pause updates");
@@ -14433,7 +14611,7 @@ function renderConnectionRow(connection) {
             "aria-label": _("Close connection"),
             type: "button",
             value: connection.id,
-            ...isClosing ? { disabled: true } : {}
+            ...isClosing || failed ? { disabled: true } : {}
           },
           [renderXIcon24()]
         )
@@ -14508,6 +14686,13 @@ function renderConnections(options = {}) {
   if (!container) {
     return;
   }
+  const stale = failed && (activeConnections.size > 0 || closedConnections.size > 0);
+  const freshness = document.getElementById("monitoring-freshness");
+  if (freshness) {
+    const message = stale ? _("Showing the last connection snapshot") : "";
+    if (freshness.textContent !== message) freshness.textContent = message;
+    freshness.hidden = !message;
+  }
   if (!options.force && isTextSelectionInsideMonitoring()) {
     renderSkippedForSelection = true;
     return;
@@ -14533,7 +14718,7 @@ function renderConnections(options = {}) {
     );
     return;
   }
-  if (failed) {
+  if (failed && !stale) {
     container.replaceChildren(
       renderConnectionsTable([], {
         text: _("Connections are unavailable"),
@@ -14714,7 +14899,7 @@ function handleMonitoringValueCopy(event) {
   event.preventDefault();
 }
 async function closeConnection(connectionId) {
-  if (!connectionId || closingConnectionIds.has(connectionId)) {
+  if (failed || !connectionId || closingConnectionIds.has(connectionId)) {
     return;
   }
   closingConnectionIds.add(connectionId);
@@ -14743,7 +14928,7 @@ async function closeConnection(connectionId) {
   }
 }
 async function closeAllConnections() {
-  if (activeConnections.size === 0 || closingAll) {
+  if (failed || activeConnections.size === 0 || closingAll) {
     return;
   }
   closingAll = true;
@@ -14862,6 +15047,7 @@ async function pollConnectionsSnapshot() {
     if (!response.success) {
       failed = true;
       loading = false;
+      renderControls();
       renderConnections();
       return;
     }
@@ -14873,6 +15059,7 @@ async function pollConnectionsSnapshot() {
     logger.error("[MONITORING]", "connections polling failed", error);
     failed = true;
     loading = false;
+    renderControls();
     renderConnections();
   } finally {
     pollingConnections = false;
@@ -14903,28 +15090,36 @@ async function connectToConnectionsSocket(updatesId) {
     startConnectionsPolling();
     return;
   }
-  connectionsSocketUrl = `${getClashWsUrl()}/connections?token=${encodeURIComponent(settings?.yacd_secret_key || "")}`;
+  const url = `${getClashWsUrl()}/connections?token=${encodeURIComponent(settings?.yacd_secret_key || "")}`;
+  connectionsSocketUrl = url;
+  const socketActive = () => connectionsSocketUrl === url && monitoringMounted && mountId === monitoringMountId && updatesId === connectionsUpdatesId && serviceAvailability === "running";
+  const useRpc = () => {
+    if (!socketActive()) return;
+    disconnectConnectionsSocket();
+    failed = true;
+    loading = false;
+    renderControls();
+    renderConnections();
+    startConnectionsPolling();
+  };
+  const watchForSnapshot = () => {
+    if (connectionsSocketTimer) clearTimeout(connectionsSocketTimer);
+    connectionsSocketTimer = setTimeout(useRpc, CONNECTIONS_SOCKET_IDLE_MS);
+  };
   socket.subscribe(
-    connectionsSocketUrl,
+    url,
     (msg) => {
-      if (updatesId !== connectionsUpdatesId || serviceAvailability !== "running") {
-        return;
-      }
+      if (!socketActive()) return;
       try {
-        applyConnectionsPayload(JSON.parse(msg));
+        applyConnectionsPayload(normalizeConnectionsPayload(JSON.parse(msg)));
+        watchForSnapshot();
       } catch (error) {
         logger.error("[MONITORING]", "connections socket parse failed", error);
       }
     },
-    (_err) => {
-      if (!monitoringMounted || mountId !== monitoringMountId || updatesId !== connectionsUpdatesId || serviceAvailability !== "running") {
-        return;
-      }
-      failed = true;
-      loading = false;
-      renderConnections();
-    }
+    useRpc
   );
+  if (socketActive()) watchForSnapshot();
 }
 function startConnectionsUpdates() {
   if (serviceAvailability !== "running") {
@@ -14933,16 +15128,20 @@ function startConnectionsUpdates() {
   const updatesId = ++connectionsUpdatesId;
   void connectToConnectionsSocket(updatesId);
 }
+function disconnectConnectionsSocket() {
+  if (connectionsSocketTimer) clearTimeout(connectionsSocketTimer);
+  connectionsSocketTimer = null;
+  const url = connectionsSocketUrl;
+  connectionsSocketUrl = "";
+  if (url) socket.disconnect(url);
+}
 function stopConnectionsUpdates() {
   connectionsUpdatesId += 1;
   if (connectionsPollTimer) {
     clearInterval(connectionsPollTimer);
     connectionsPollTimer = null;
   }
-  if (connectionsSocketUrl) {
-    socket.disconnect(connectionsSocketUrl);
-    connectionsSocketUrl = "";
-  }
+  disconnectConnectionsSocket();
 }
 function setServiceAvailability(next) {
   if (serviceAvailability === next) {
@@ -15892,6 +16091,11 @@ function showComponentImpact(options) {
   return root;
 }
 
+// src/forkop/helpers/restoredActionLoading.ts
+function shouldShowLoadingForRestoredAction(state) {
+  return state.running === true;
+}
+
 // src/forkop/tabs/updates/componentActionCompletion.ts
 function shouldApplyCompletedComponentActionResult(result, notify) {
   return result.action !== "check_update" || notify;
@@ -16514,7 +16718,7 @@ function getComponentCards() {
   const systemInfo = normalizeSingBoxVariantFields(
     store.get().diagnosticsSystemInfo
   );
-  const systemInfoLoading = isSystemInfoLoading();
+  const versionLabel = (version) => systemInfo.loading ? _("Loading...") : systemInfo.loaded ? version : _("unknown");
   const zapretInstalled = Boolean(systemInfo.zapret_installed);
   const zapret2Installed = Boolean(systemInfo.zapret2_installed);
   const byedpiInstalled = Boolean(systemInfo.byedpi_installed);
@@ -16596,7 +16800,9 @@ function getComponentCards() {
       component: "forkop",
       column: 0,
       title: "Forkop",
-      version: systemInfoLoading ? _("Loading...") : normalizeCompiledVersion(systemInfo.forkop_version),
+      version: versionLabel(
+        normalizeCompiledVersion(systemInfo.forkop_version)
+      ),
       latestVersion: getLatestVersion("forkop"),
       releaseUrl: getGitHubReleaseUrl("forkop"),
       actions: forkopActions
@@ -16605,7 +16811,7 @@ function getComponentCards() {
       component: "sing_box",
       column: 0,
       title: "Sing-box",
-      version: systemInfoLoading ? _("Loading...") : formatSingBoxVersion(systemInfo),
+      version: versionLabel(formatSingBoxVersion(systemInfo)),
       latestVersion: getLatestVersion("sing_box"),
       releaseUrl: getGitHubReleaseUrl("sing_box"),
       actions: singBoxActions
@@ -16614,7 +16820,9 @@ function getComponentCards() {
       component: "zapret",
       column: 1,
       title: "Zapret",
-      version: systemInfoLoading ? _("Loading...") : zapretInstalled ? systemInfo.zapret_version : _("Not installed"),
+      version: versionLabel(
+        zapretInstalled ? systemInfo.zapret_version : _("Not installed")
+      ),
       latestVersion: getLatestVersion("zapret"),
       releaseUrl: getGitHubReleaseUrl("zapret"),
       actions: zapretActions
@@ -16623,7 +16831,9 @@ function getComponentCards() {
       component: "zapret2",
       column: 1,
       title: "Zapret2",
-      version: systemInfoLoading ? _("Loading...") : zapret2Installed ? systemInfo.zapret2_version : _("Not installed"),
+      version: versionLabel(
+        zapret2Installed ? systemInfo.zapret2_version : _("Not installed")
+      ),
       latestVersion: getLatestVersion("zapret2"),
       releaseUrl: getGitHubReleaseUrl("zapret2"),
       actions: zapret2Actions
@@ -16632,7 +16842,9 @@ function getComponentCards() {
       component: "byedpi",
       column: 1,
       title: "ByeDPI",
-      version: systemInfoLoading ? _("Loading...") : byedpiInstalled ? systemInfo.byedpi_version : _("Not installed"),
+      version: versionLabel(
+        byedpiInstalled ? systemInfo.byedpi_version : _("Not installed")
+      ),
       latestVersion: getLatestVersion("byedpi"),
       releaseUrl: getGitHubReleaseUrl("byedpi"),
       actions: byedpiActions
@@ -16890,16 +17102,32 @@ function renderUpdatesComponents() {
       });
       pageRoot.prepend(toolbar);
     }
-    const busy = isAnyActionLoading() || isServiceRuntimeActionLoading() || isSystemInfoLoading();
-    toolbar.replaceChildren(
-      renderButton({
-        text: "\u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u0432\u0441\u0435 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F",
-        icon: renderSearchIcon24,
-        loading: busy,
-        disabled: busy,
-        onClick: () => void checkAllInstalledUpdates()
-      })
-    );
+    const { loaded, loading: loading2 } = store.get().diagnosticsSystemInfo;
+    const busy = isAnyActionLoading() || isServiceRuntimeActionLoading();
+    if (!loaded && !loading2) {
+      toolbar.replaceChildren(
+        E(
+          "span",
+          { role: "status" },
+          _("Component information is unavailable")
+        ),
+        renderButton({
+          text: _("Retry loading components"),
+          disabled: busy,
+          onClick: () => void ensureSystemInfo({ force: true })
+        })
+      );
+    } else {
+      toolbar.replaceChildren(
+        renderButton({
+          text: "\u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u0432\u0441\u0435 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F",
+          icon: renderSearchIcon24,
+          loading: busy || loading2,
+          disabled: busy || loading2,
+          onClick: () => void checkAllInstalledUpdates()
+        })
+      );
+    }
   }
   return preserveScrollForPage(() => {
     container.replaceChildren(

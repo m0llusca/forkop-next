@@ -3,6 +3,7 @@
 let fs = require("fs");
 let constants = require("core.constants");
 let core_ip = require("core.ip");
+let core_url = require("core.url");
 let uci_core = require("core.uci");
 let runtime_dns = require("singbox.dns");
 let netstat = require("core.netstat");
@@ -1596,10 +1597,6 @@ function clash_auth_args() {
     return [ "--header", "Authorization: Bearer " + option(cfg, "yacd_secret_key", "") ];
 }
 
-function clash_urlencode(value) {
-    return replace(status_output([ "url-encode", value ], null), /[\r\n]+$/g, "");
-}
-
 function clash_json_error(message) {
     let result = status_capture([ "json-error", message ], null);
     if (result.output != "")
@@ -1631,20 +1628,16 @@ function valid_latency_probe_url(value) {
 }
 
 function clash_proxy_type_map(base_url, auth) {
-    let args = [ "curl", "-s" ];
+    let args = [ "curl", "--silent", "--fail", "--connect-timeout", "2", "--max-time", "5" ];
     for (let item in auth) push(args, item);
     push(args, base_url + "/proxies");
 
-    let value = {};
-    try {
-        value = json(command_output(command_from_args(args)));
-    }
-    catch (e) {
-        return {};
-    }
+    let value = parse_json_or_null(command_output(command_from_args(args)));
+    if (type(value) != "object" || type(value.proxies) != "object")
+        return null;
 
     let result = {};
-    for (let tag, proxy in object_or_empty(value.proxies))
+    for (let tag, proxy in value.proxies)
         result[tag] = as_string(object_or_empty(proxy).type || "");
     return result;
 }
@@ -1652,8 +1645,8 @@ function clash_proxy_type_map(base_url, auth) {
 function clash_latency_endpoint(base_url, proxy_tag, proxy_type) {
     proxy_type = as_string(proxy_type);
     if (lc(proxy_type) == "urltest")
-        return base_url + "/group/" + clash_urlencode(proxy_tag) + "/delay";
-    return base_url + "/proxies/" + clash_urlencode(proxy_tag) + "/delay";
+        return base_url + "/group/" + core_url.encode_component(proxy_tag) + "/delay";
+    return base_url + "/proxies/" + core_url.encode_component(proxy_tag) + "/delay";
 }
 
 function latency_test_url() {
@@ -1661,12 +1654,35 @@ function latency_test_url() {
     return value == "" ? DEFAULT_LATENCY_TEST_URL : value;
 }
 
+function report_latency_progress(progress) {
+    if (progress.path == "" || progress.count == progress.reported)
+        return;
+
+    let stamp = clock(true);
+    let now_ms = stamp[0] * 1000 + int(stamp[1] / 1000000);
+    // The initial count, first result and final count bypass coalescing.
+    if (progress.count > 1 && progress.count < progress.total && now_ms - progress.reported_ms < 150)
+        return;
+
+    progress.reported = progress.count;
+    progress.reported_ms = now_ms;
+    module_success(SERVICE_UI_UC, [
+        "latency-progress-state", progress.path, progress.count, progress.total, progress.failed
+    ]);
+}
+
 // Keep each response in its own bounded file: parallel response bodies may be
 // fragmented, so concatenating JSON on curl's stdout is not a framing protocol.
-function parallel_latency_checks(proxy_tags, proxy_types, base_url, auth, test_url, timeout, progress_path, total, previous) {
-    let count = int(previous.count || 0), failed = int(previous.failed || 0);
+function parallel_latency_checks(proxy_tags, proxy_types, base_url, auth, test_url, timeout, progress) {
+    if (length(proxy_tags) == 0)
+        return;
+
     let directory = trim(command_output_from_args([ "mktemp", "-d", "/tmp/forkop-latency.XXXXXX" ]));
-    if (directory == "") return { count: count + length(proxy_tags), failed: failed + length(proxy_tags) };
+    if (directory == "") {
+        progress.count += length(proxy_tags);
+        progress.failed += length(proxy_tags);
+        return;
+    }
     let timeout_ms = arg_number(timeout || "5000");
     if (timeout_ms < 100) timeout_ms = 100;
     if (timeout_ms > 60000) timeout_ms = 60000;
@@ -1694,19 +1710,23 @@ function parallel_latency_checks(proxy_tags, proxy_types, base_url, auth, test_u
                 completed[path] = true;
                 let value = read_json_file(path);
                 if (fields[1] != "0" || type(value) != "object" ||
-                    (type(value.delay) != "int" && type(value.delay) != "double") || value.delay < 0) failed++;
-                count++;
-                if (progress_path != "") module_success(SERVICE_UI_UC, [ "latency-progress-state", progress_path, count, total, failed ]);
+                    (type(value.delay) != "int" && type(value.delay) != "double") || value.delay < 0)
+                    progress.failed++;
+                progress.count++;
+                report_latency_progress(progress);
             }
             pipe.close();
         }
         for (let path in keys(paths)) {
-            if (!completed[path]) { count++; failed++; }
+            if (!completed[path]) {
+                progress.count++;
+                progress.failed++;
+            }
             fs.unlink(path);
         }
+        report_latency_progress(progress);
     }
     fs.rmdir(directory);
-    return { count, failed };
 }
 
 function clash_api(action, arg1, arg2, arg3) {
@@ -1736,7 +1756,7 @@ function clash_api(action, arg1, arg2, arg3) {
             url = test_url;
         if (!valid_latency_probe_url(url))
             return clash_json_error("invalid test url");
-        let args = [ "curl", "-G", "-s", base_url + "/proxies/" + clash_urlencode(arg1) + "/delay" ];
+        let args = [ "curl", "-G", "-s", clash_latency_endpoint(base_url, arg1, "") ];
         for (let item in auth) push(args, item);
         push(args, "--data-urlencode");
         push(args, "url=" + url);
@@ -1748,51 +1768,43 @@ function clash_api(action, arg1, arg2, arg3) {
     if (action == "get_proxy_latencies") {
         if (as_string(arg1) == "")
             return clash_json_error("proxy_tags_json required");
-        let tags = status_capture([ "clash-proxy-tags-lines", arg1 ], null);
-        if (tags.status != 0)
+        let proxy_tags = parse_json_or_null(arg1);
+        if (type(proxy_tags) != "array")
             return clash_json_error("proxy_tags_json must be a JSON array of non-empty strings");
-        let proxy_tags = [];
-        for (let proxy_tag in split(tags.output, "\n")) {
-            proxy_tag = as_string(proxy_tag);
-            if (proxy_tag != "")
-                push(proxy_tags, proxy_tag);
+        for (let proxy_tag in proxy_tags)
+            if (type(proxy_tag) != "string" || proxy_tag == "")
+                return clash_json_error("proxy_tags_json must be a JSON array of non-empty strings");
+
+        let progress = {
+            path: as_string(arg3), total: length(proxy_tags), count: 0, failed: 0,
+            reported: -1, reported_ms: 0
+        };
+        report_latency_progress(progress);
+        let proxy_types = progress.total > 0 ? clash_proxy_type_map(base_url, auth) : {};
+        if (proxy_types == null) {
+            progress.count = progress.total;
+            progress.failed = progress.total;
         }
-
-        let count = 0;
-        let failed = 0;
-        let progress_path = as_string(arg3);
-        let total = length(proxy_tags);
-        if (progress_path != "")
-            module_success(SERVICE_UI_UC, [ "latency-progress-state", progress_path, count, total, failed ]);
-
-        let proxy_types = clash_proxy_type_map(base_url, auth);
-        let ordered_proxy_tags = [];
-        for (let proxy_tag in proxy_tags)
-            if (lc(as_string(proxy_types[proxy_tag])) != "urltest")
-                push(ordered_proxy_tags, proxy_tag);
-        for (let proxy_tag in proxy_tags)
-            if (lc(as_string(proxy_types[proxy_tag])) == "urltest")
-                push(ordered_proxy_tags, proxy_tag);
-
-        // Finish ordinary nodes first so groups do not race their own members.
-        let ordinary = [], groups = [];
-        for (let proxy_tag in ordered_proxy_tags)
-            if (lc(as_string(proxy_types[proxy_tag])) == "urltest") push(groups, proxy_tag);
-            else push(ordinary, proxy_tag);
-        let summary = parallel_latency_checks(ordinary, proxy_types, base_url, auth, test_url, arg2, progress_path, total, { count, failed });
-        summary = parallel_latency_checks(groups, proxy_types, base_url, auth, test_url, arg2, progress_path, total, summary);
-        count = summary.count; failed = summary.failed;
-        if (progress_path != "") module_success(SERVICE_UI_UC, [ "latency-progress-state", progress_path, count, total, failed ]);
-        let result = status_capture([ "clash-proxy-latencies-result", count, failed ], null);
-        if (result.output != "")
-            print(result.output);
-        return result.status;
+        else {
+            // Finish ordinary nodes first so groups do not race their own members.
+            let ordinary = [], groups = [];
+            for (let proxy_tag in proxy_tags)
+                if (lc(as_string(proxy_types[proxy_tag])) == "urltest")
+                    push(groups, proxy_tag);
+                else
+                    push(ordinary, proxy_tag);
+            parallel_latency_checks(ordinary, proxy_types, base_url, auth, test_url, arg2, progress);
+            parallel_latency_checks(groups, proxy_types, base_url, auth, test_url, arg2, progress);
+        }
+        report_latency_progress(progress);
+        write_json({ success: progress.failed == 0, count: progress.count, failed: progress.failed != 0 });
+        return progress.failed == 0 ? 0 : 1;
     }
 
     if (action == "get_group_latency") {
         if (as_string(arg1) == "")
             return clash_json_error("group_tag required");
-        let args = [ "curl", "-G", "-s", base_url + "/group/" + clash_urlencode(arg1) + "/delay" ];
+        let args = [ "curl", "-G", "-s", clash_latency_endpoint(base_url, arg1, "urltest") ];
         for (let item in auth) push(args, item);
         push(args, "--data-urlencode");
         push(args, "url=" + test_url);
@@ -1805,7 +1817,7 @@ function clash_api(action, arg1, arg2, arg3) {
         if (as_string(arg1) == "" || as_string(arg2) == "")
             return clash_json_error("group_tag and proxy_tag required");
         let payload = status_output([ "clash-set-group-proxy-payload", arg2 ], null);
-        let args = [ "curl", "-X", "PUT", "-s", "-w", "\n%{http_code}", base_url + "/proxies/" + clash_urlencode(arg1) ];
+        let args = [ "curl", "-X", "PUT", "-s", "-w", "\n%{http_code}", base_url + "/proxies/" + core_url.encode_component(arg1) ];
         for (let item in auth) push(args, item);
         push(args, "--data-raw");
         push(args, payload);
@@ -1825,7 +1837,7 @@ function clash_api(action, arg1, arg2, arg3) {
     if (action == "close_connection") {
         if (as_string(arg1) == "")
             return clash_json_error("connection_id required");
-        let args = [ "curl", "-X", "DELETE", "-s", "-w", "\n%{http_code}", base_url + "/connections/" + clash_urlencode(arg1) ];
+        let args = [ "curl", "-X", "DELETE", "-s", "-w", "\n%{http_code}", base_url + "/connections/" + core_url.encode_component(arg1) ];
         for (let item in auth) push(args, item);
         let result = status_capture([ "clash-close-connection-result", arg1 ], command_output(command_from_args(args)));
         if (result.output != "")

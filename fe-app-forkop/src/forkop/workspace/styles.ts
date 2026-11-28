@@ -324,7 +324,7 @@ export const workspaceStyles = `
   .fkp-workspace .fkp_monitoring-page__table-wrap {border:0;background:transparent}
   .fkp-workspace .fkp_monitoring-page__table tr {border:1px solid var(--next-line);border-radius:10px;background:var(--next-surface);padding:12px;margin-bottom:10px}
 }
-@media (max-width:720px) {
+@media (max-width:880px) {
   .fkp-workspace :is(#cbi-forkop-section,#cbi-forkop-server) :is(.cbi-section-table-titles,.cbi-section-table-row)>:is(:first-child,:nth-child(2),:nth-child(3)) {width:auto!important;min-width:0;white-space:normal;text-align:left!important}
   .fkp-workspace :is(#cbi-forkop-section,#cbi-forkop-server) tr[data-sid] input[type=checkbox] {margin:0!important;display:inline-block}
   #cbi-forkop.fkp-workspace ~ .cbi-page-actions {margin:-6px 0 20px;padding:12px 14px;justify-content:stretch}

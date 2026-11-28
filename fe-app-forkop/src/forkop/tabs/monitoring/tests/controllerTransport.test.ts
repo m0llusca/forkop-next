@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   config: vi.fn(),
   connections: vi.fn(),
   subscribe: vi.fn(),
+  disconnect: vi.fn(),
   onService: undefined as undefined | ((state: unknown) => void),
 }));
 vi.mock('../../../../helpers', async () => ({
@@ -22,7 +23,7 @@ vi.mock('../../../methods/custom/getConfigSections', () => ({
 }));
 vi.mock('../../../services', () => ({
   logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  socket: { subscribe: mocks.subscribe, disconnect: vi.fn() },
+  socket: { subscribe: mocks.subscribe, disconnect: mocks.disconnect },
   store: {
     get: () => ({ tabService: { current: 'monitoring' } }),
     subscribe: vi.fn(),
@@ -47,6 +48,7 @@ describe('monitoring controller transport', () => {
       .mockReset()
       .mockResolvedValue({ success: true, data: { connections: [] } });
     mocks.subscribe.mockReset();
+    mocks.disconnect.mockReset();
     vi.stubGlobal('window', {
       location: { hostname: 'router.example', protocol: 'http:' },
     });
@@ -73,6 +75,51 @@ describe('monitoring controller transport', () => {
     await vi.advanceTimersByTimeAsync(0);
   }
 
+  function mountPanel() {
+    vi.stubGlobal('document', nativeDocument);
+    vi.stubGlobal(
+      'E',
+      (
+        tag: string,
+        attributes: Record<string, string>,
+        children: Node | string | (Node | string)[],
+      ) => {
+        const node = nativeDocument.createElement(tag);
+        for (const [key, value] of Object.entries(attributes))
+          node.setAttribute(key, value);
+        node.append(...(Array.isArray(children) ? children : [children]));
+        return node;
+      },
+    );
+    const container = nativeDocument.createElement('div');
+    container.id = 'monitoring-connections';
+    const freshness = nativeDocument.createElement('p');
+    freshness.id = 'monitoring-freshness';
+    nativeDocument.body.append(freshness, container);
+    return { container, freshness };
+  }
+
+  const snapshot = (id: string, host: string) => ({
+    success: true,
+    data: {
+      connections: [
+        {
+          id,
+          metadata: {
+            host,
+            destinationPort: 443,
+            network: 'tcp',
+            sourceIP: '192.0.2.1',
+          },
+          download: 1,
+          upload: 2,
+          chains: ['direct'],
+          start: '2026-10-23T00:00:00Z',
+        },
+      ],
+    },
+  });
+
   it.each([
     {},
     { enable_yacd: '0', yacd_secret_key: 'secret' },
@@ -95,6 +142,54 @@ describe('monitoring controller transport', () => {
     const url = new URL(mocks.subscribe.mock.calls[0][0]);
     expect(url.origin).toBe('ws://router.example:9090');
     expect(url.searchParams.get('token')).toBe('a&b?c#d+e');
+  });
+
+  it('switches to rpcd when the direct connection feed stays silent', async () => {
+    await mount({ enable_yacd: '1', yacd_secret_key: 'token' });
+    const [url] = mocks.subscribe.mock.calls[0];
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.disconnect).toHaveBeenCalledWith(url);
+    expect(mocks.connections).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches to rpcd immediately on a direct transport error', async () => {
+    await mount({ enable_yacd: '1', yacd_secret_key: 'token' });
+    const [url, , onError] = mocks.subscribe.mock.calls[0];
+    onError(new Error('WebSocket unavailable'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.disconnect).toHaveBeenCalledWith(url);
+    expect(mocks.connections).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores non-snapshot socket frames and accepts an empty snapshot', async () => {
+    await mount({ enable_yacd: '1', yacd_secret_key: 'token' });
+    const [, onMessage] = mocks.subscribe.mock.calls[0];
+    await vi.advanceTimersByTimeAsync(4500);
+    onMessage(JSON.stringify({ connections: null }));
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(mocks.connections).not.toHaveBeenCalled();
+    onMessage(JSON.stringify({ message: 'No snapshot' }));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(mocks.connections).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the last connection rows during a poll failure and clears the notice on recovery', async () => {
+    const { container, freshness } = mountPanel();
+    mocks.connections
+      .mockResolvedValueOnce(snapshot('first', 'last-seen.example'))
+      .mockResolvedValueOnce({ success: false, error: 'timeout' })
+      .mockResolvedValue(snapshot('new', 'live-again.example'));
+
+    await mount({});
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(container.textContent).toContain('last-seen.example');
+    expect(freshness.hidden).toBe(false);
+    expect(freshness.textContent).toBe('Showing the last connection snapshot');
+    expect(container.querySelector('button')?.disabled).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(container.textContent).toContain('live-again.example');
+    expect(freshness.hidden).toBe(true);
   });
 
   it('falls back to rpcd if settings cannot be loaded', async () => {
@@ -142,46 +237,9 @@ describe('monitoring controller transport', () => {
   it.each(['success', 'failure'])(
     'drops a pre-stop RPC %s after restart without overlapping requests',
     async (outcome) => {
-      vi.stubGlobal('document', nativeDocument);
-      vi.stubGlobal(
-        'E',
-        (
-          tag: string,
-          attributes: Record<string, string>,
-          children: Node | string | (Node | string)[],
-        ) => {
-          const node = nativeDocument.createElement(tag);
-          for (const [key, value] of Object.entries(attributes))
-            node.setAttribute(key, value);
-          node.append(...(Array.isArray(children) ? children : [children]));
-          return node;
-        },
-      );
-      const container = nativeDocument.createElement('div');
-      container.id = 'monitoring-connections';
-      nativeDocument.body.append(container);
+      const { container } = mountPanel();
       let resolveOld!: (value: unknown) => void;
       let rejectOld!: (error: Error) => void;
-      const snapshot = (id: string, host: string) => ({
-        success: true,
-        data: {
-          connections: [
-            {
-              id,
-              metadata: {
-                host,
-                destinationPort: 443,
-                network: 'tcp',
-                sourceIP: '192.0.2.1',
-              },
-              download: 1,
-              upload: 2,
-              chains: ['direct'],
-              start: '2026-10-23T00:00:00Z',
-            },
-          ],
-        },
-      });
       mocks.connections.mockReturnValueOnce(
         new Promise((resolve, reject) => {
           resolveOld = resolve;
